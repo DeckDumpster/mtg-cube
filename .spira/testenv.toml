@@ -5,4 +5,4 @@ default = ["gate"]
 
 # Runs the same commands as .github/workflows/gate.yml; the two are kept in step.
 [tier.gate]
-argv = ["bash", "-c", "set -euo pipefail; rustup component add clippy rustfmt; cargo fmt --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace"]
+argv = ["bash", "-c", "set -euo pipefail; apt-get update -qq && apt-get install -y -qq curl >/dev/null; rustup component add clippy rustfmt; cargo fmt --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace"]
