@@ -1,11 +1,11 @@
-//! The pack check over decks the checker fetches itself, so no agent copies a deck by hand.
+//! The checks over decks the checker fetches itself, so no agent copies a deck by hand.
 //! [`Source`] is where they come from.
 
 use std::cell::RefCell;
 
 use serde_json::{Value, json};
 
-use crate::digest::verify_digest;
+use crate::digest::{count, verify_digest};
 use crate::mcp_client::McpClient;
 use crate::pack::check_pack_value;
 
@@ -15,6 +15,15 @@ pub trait Source {
     /// `get_deck`'s document for deck `id`, its `lines_digest` already verified. An error names
     /// the deck.
     fn deck(&self, id: i64) -> Result<Value, String>;
+    /// The owned copies of a printing, in every finish and condition.
+    fn owned(&self, printing: &Printing) -> Result<u64, String>;
+}
+
+/// A printing as an owned-count lookup names it.
+pub struct Printing<'a> {
+    pub id: &'a str,
+    pub set_code: &'a str,
+    pub collector_number: &'a str,
 }
 
 /// The decks of a group; an empty group is an error, never a vacuous `ok`.
@@ -24,6 +33,52 @@ pub fn group_decks(src: &dyn Source, group: &str) -> Result<Vec<i64>, String> {
         return Err(format!("no decks in group '{group}'"));
     }
     Ok(ids)
+}
+
+/// The `search_cards` query that finds the owned copies of a printing. deckdumpster's `cn:`
+/// compares numbers and matches no card for any other collector number (`DDE-7`), so such a
+/// printing is searched for in its whole set.
+fn owned_query(printing: &Printing) -> String {
+    let (set, number) = (printing.set_code, printing.collector_number);
+    if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+        format!("s:{set} cn:{number} status:owned")
+    } else {
+        format!("s:{set} status:owned")
+    }
+}
+
+/// The owned copies of `printing`: `qty` summed over its rows on every page of `search`, which
+/// answers one `search_cards` call. A page that cannot be read is an error, never a count.
+pub fn owned_copies(
+    printing: &Printing,
+    mut search: impl FnMut(Value) -> Result<Value, String>,
+) -> Result<u64, String> {
+    let mut args = json!({"q": owned_query(printing)});
+    let mut owned = 0;
+    loop {
+        let page = search(args.clone())?;
+        let rows = page["results"]
+            .as_array()
+            .ok_or("search_cards returned no list of results")?;
+        for row in rows {
+            let id = row["printing_id"]
+                .as_str()
+                .ok_or("search_cards returned a row with no printing_id")?;
+            if id == printing.id {
+                owned += count(&row["qty"]).ok_or("search_cards returned a row with no qty")?;
+            }
+        }
+        match page.get("next_cursor") {
+            Some(Value::Null) => return Ok(owned),
+            Some(next @ Value::String(_)) if *next != args["cursor"] => {
+                args["cursor"] = next.clone();
+            }
+            Some(next @ Value::String(_)) => {
+                return Err(format!("search_cards repeated next_cursor {next}"));
+            }
+            _ => return Err("search_cards returned no next_cursor".to_string()),
+        }
+    }
 }
 
 /// deckdumpster over its `/mcp`.
@@ -64,6 +119,10 @@ impl Source for Site {
         self.call("get_deck", json!({"id": id}))
             .and_then(|doc| verify_digest(&doc).map(|()| doc))
             .map_err(|e| format!("deck {id}: {e}"))
+    }
+
+    fn owned(&self, printing: &Printing) -> Result<u64, String> {
+        owned_copies(printing, |args| self.call("search_cards", args))
     }
 }
 
@@ -307,6 +366,95 @@ mod tests {
             check_cube(&server, json!({"mode": "pack", "group": "Verified MBJS"})),
             (expired.to_string(), true)
         );
+    }
+
+    /// A recorded two-page answer to `s:j25 cn:397 status:owned`, with rows of two printings;
+    /// `tests/fixtures/search/README.md` says how it was recorded.
+    fn two_pages() -> Vec<Value> {
+        [
+            include_str!("../tests/fixtures/search/page-1.json"),
+            include_str!("../tests/fixtures/search/page-2.json"),
+        ]
+        .map(|page| serde_json::from_str(page).unwrap())
+        .to_vec()
+    }
+
+    /// The owned count the live source reads for `printing`, and the arguments of each
+    /// `search_cards` call it made.
+    fn live_count(printing: Printing) -> (Result<u64, String>, Vec<Value>) {
+        let server = Server::start(Behaviour {
+            searches: two_pages(),
+            ..Behaviour::default()
+        });
+        let site = Site::new(&server.base, TOKEN.to_string());
+        let owned = site.owned(&printing);
+        let calls = server
+            .requests()
+            .iter()
+            .filter(|r| r.body["params"]["name"] == "search_cards")
+            .map(|r| r.body["params"]["arguments"].clone())
+            .collect();
+        (owned, calls)
+    }
+
+    const GIFT: &str = "f16c2679-b823-4ad3-abd2-ca380835cdaf";
+
+    #[test]
+    fn the_owned_count_sums_one_printing_over_both_pages() {
+        let (owned, calls) = live_count(Printing {
+            id: GIFT,
+            set_code: "j25",
+            collector_number: "397",
+        });
+        // One foil on the first page; three and two nonfoils on the second.
+        assert_eq!(owned, Ok(1 + 3 + 2));
+        let q = "s:j25 cn:397 status:owned";
+        let cursor = &two_pages()[0]["next_cursor"];
+        assert_eq!(calls, [json!({"q": q}), json!({"q": q, "cursor": cursor})]);
+    }
+
+    #[test]
+    fn a_collector_number_that_is_not_digits_is_searched_for_by_set() {
+        for number in ["DDE-7", "397a", ""] {
+            let (owned, calls) = live_count(Printing {
+                id: GIFT,
+                set_code: "plst",
+                collector_number: number,
+            });
+            assert_eq!(owned, Ok(6), "{number}");
+            assert_eq!(calls[0], json!({"q": "s:plst status:owned"}), "{number}");
+        }
+    }
+
+    #[test]
+    fn a_refused_search_is_not_a_count_of_none() {
+        let server = Server::start(Behaviour::default());
+        let site = Site::new(&server.base, TOKEN.to_string());
+        let owned = site.owned(&Printing {
+            id: GIFT,
+            set_code: "j25",
+            collector_number: "397",
+        });
+        assert_eq!(owned, Err("deck not found".to_string()));
+    }
+
+    #[test]
+    fn a_group_is_checked_for_copies_over_the_live_source() {
+        let deck = prod::deck(35);
+        // Every printing of the deck, one row each, all on one page.
+        let rows: Vec<Value> = deck["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| json!({"printing_id": l["printing_id"], "qty": l["qty"]}))
+            .collect();
+        let server = Server::start(Behaviour {
+            group: ("Verified MBJS".to_string(), vec![35]),
+            searches: vec![json!({"results": rows, "next_cursor": null})],
+            ..Behaviour::with_decks(&[35])
+        });
+        let got = check_cube(&server, json!({"mode": "copies", "group": "Verified MBJS"}));
+        assert_eq!(got, ("ok".to_string(), false));
     }
 
     #[test]

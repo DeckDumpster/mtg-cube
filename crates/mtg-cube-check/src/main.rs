@@ -1,14 +1,21 @@
+use std::ffi::OsStr;
 use std::io::Read;
 use std::process::ExitCode;
 
+use mtg_cube_check::cube::{self, Mode};
 use mtg_cube_check::fetch::{self, Decks, Source};
 use mtg_cube_check::site::{self, SITE};
 
+const NOT_UTF8: &str = "--group takes a group name in UTF-8";
 const USAGE: &str = "usage: mtg-cube-check <command>";
 const HELP: &str =
     "  pack [FILE|-]      check the pack rules over one get_deck result (stdin without FILE)
   pack --deck ID     fetch deck ID from deckdumpster and check it
   pack --group NAME  fetch and check every deck of a deck group
+  cube --group NAME  check a deck group as a cube: the pack rules per deck, then cube-copies,
+                     cube-singleton and the cube-overlap report
+  copies --group NAME
+                     run cube-copies alone over a deck group
   mcp                serve MCP over stdio";
 
 fn main() -> ExitCode {
@@ -29,13 +36,21 @@ fn main() -> ExitCode {
         }
         [mode, flag, name] if mode == "pack" && flag == "--group" => match name.to_str() {
             Some(name) => pack_fetched(Decks::Group(name.to_string())),
-            None => report(2, "--group takes a group name in UTF-8"),
+            None => report(2, NOT_UTF8),
         },
-        _ => {
-            eprintln!("{USAGE}");
-            ExitCode::from(2)
+        [command, flag, name] if flag == "--group" => {
+            match command.to_str().and_then(Mode::from_name) {
+                Some(mode) => group(mode, name),
+                None => usage(),
+            }
         }
+        _ => usage(),
     }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
 }
 
 fn pack(path: &std::path::Path) -> ExitCode {
@@ -62,6 +77,19 @@ fn pack_fetched(decks: Decks) -> ExitCode {
     match open() {
         Ok(src) => {
             let (code, text) = fetch::check_packs(src.as_ref(), decks);
+            report(code, &text)
+        }
+        Err(e) => report(2, &e),
+    }
+}
+
+fn group(mode: Mode, name: &OsStr) -> ExitCode {
+    let Some(name) = name.to_str() else {
+        return report(2, NOT_UTF8);
+    };
+    match open() {
+        Ok(src) => {
+            let (code, text) = cube::check_group(src.as_ref(), mode, name);
             report(code, &text)
         }
         Err(e) => report(2, &e),

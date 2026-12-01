@@ -6,6 +6,7 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+use crate::cube::{self, Mode};
 use crate::fetch::{self, Decks, Source};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -16,11 +17,11 @@ pub type Open = dyn Fn() -> Result<Box<dyn Source>, String>;
 fn tool() -> Value {
     json!({
         "name": "check_cube",
-        "description": "Check saved deckdumpster decks against the mtg-cube jumpstart rules. Mode `pack` checks each deck as one jumpstart pack. Name the decks by `deck_ids` or by `group`, not both; the checker fetches them itself and verifies each deck's lines_digest. Returns `ok`, or one `FAIL <rule>: <what is wrong>` line per broken rule; with more than one deck every line starts `deck <id> <name>: `.",
+        "description": "Check saved deckdumpster decks against the mtg-cube jumpstart rules. The checker fetches them itself and verifies each deck's lines_digest. Mode `pack` checks each deck as one jumpstart pack; name the decks by `deck_ids` or by `group`, not both. It returns `ok`, or one `FAIL <rule>: <what is wrong>` line per broken rule; with more than one deck every line starts `deck <id> <name>: `. Modes `cube` and `copies` take `group` and check its decks together. `cube` gives each deck `deck <id>: ok` or its `FAIL deck <id>: <rule>: ` lines, then the cube rules: `cube-copies` (no printing is used more times than it is owned), `cube-singleton` (a card whose min_rarity is rare or mythic is in at most one pack) and `cube-overlap` (an `overlap` line for each pair of packs sharing 3 or more nonbasic cards; a report, never a failure). `copies` runs `cube-copies` alone, for a partial or test group.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mode": {"type": "string", "enum": ["pack"]},
+                "mode": {"type": "string", "enum": ["pack", "cube", "copies"]},
                 "deck_ids": {"type": "array", "items": {"type": "integer"}, "description": "Saved deck ids."},
                 "group": {"type": "string", "description": "A deck group: every deck in it."}
             },
@@ -47,17 +48,30 @@ fn named_decks(args: &Value) -> Result<Decks, String> {
     }
 }
 
+/// The group a `cube` or `copies` call names; it takes no `deck_ids`.
+fn named_group(mode: &str, args: &Value) -> Result<String, String> {
+    match named_decks(args) {
+        Ok(Decks::Group(group)) => Ok(group),
+        _ => Err(format!(
+            "{mode} checks a group: name it by `group`, without `deck_ids`"
+        )),
+    }
+}
+
 /// Runs one `check_cube` call: the verdict text and whether it is an error (a deck the checker
 /// could not fetch or judge; a rule failure is a result).
-fn check_cube(args: &Value, src: &dyn Source) -> (String, bool) {
-    if args["mode"] != "pack" {
-        return ("mode must be `pack`".to_string(), true);
-    }
-    match named_decks(args) {
-        Ok(decks) => {
-            let (code, text) = fetch::check_packs(src, decks);
-            (text, code == 2)
-        }
+pub fn check_cube(args: &Value, src: &dyn Source) -> (String, bool) {
+    let checked = match args["mode"].as_str() {
+        Some("pack") => named_decks(args).map(|decks| fetch::check_packs(src, decks)),
+        name => match name.and_then(|name| Some((name, Mode::from_name(name)?))) {
+            Some((name, mode)) => {
+                named_group(name, args).map(|group| cube::check_group(src, mode, &group))
+            }
+            None => Err("mode must be `pack`, `cube` or `copies`".to_string()),
+        },
+    };
+    match checked {
+        Ok((code, text)) => (text, code == 2),
         Err(e) => (e, true),
     }
 }
@@ -139,6 +153,9 @@ mod tests {
         fn deck(&self, id: i64) -> Result<Value, String> {
             panic!("fetched {id}")
         }
+        fn owned(&self, printing: &fetch::Printing) -> Result<u64, String> {
+            panic!("counted {}", printing.id)
+        }
     }
 
     fn call(args: Value) -> String {
@@ -185,7 +202,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_offers_check_cube_pack() {
+    fn tools_list_offers_check_cube_and_its_modes() {
         let r = replies(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
         let tools = r[0]["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1, "{tools:?}");
@@ -196,8 +213,13 @@ mod tests {
                 .unwrap()
                 .contains("fetches them itself and verifies each deck's lines_digest")
         );
+        for rule in ["cube-copies", "cube-singleton", "cube-overlap"] {
+            let description = tools[0]["description"].as_str().unwrap();
+            assert!(description.contains(rule), "{rule}: {description}");
+        }
         let schema = &tools[0]["inputSchema"];
-        assert_eq!(schema["properties"]["mode"]["enum"], json!(["pack"]));
+        let modes = json!(["pack", "cube", "copies"]);
+        assert_eq!(schema["properties"]["mode"]["enum"], modes);
         assert_eq!(schema["properties"]["deck_ids"]["items"]["type"], "integer");
         assert_eq!(schema["properties"]["group"]["type"], "string");
         assert_eq!(schema["additionalProperties"], json!(false));
@@ -231,12 +253,10 @@ mod tests {
     fn arguments_that_do_not_name_decks_are_tool_errors() {
         let neither = "name the decks by deck_ids or by group, not both or neither";
         let integers = "deck_ids must be an array of integers";
+        let modes = "mode must be `pack`, `cube` or `copies`";
         for (args, why) in [
-            (json!({"deck_ids": [1]}), "mode must be `pack`"),
-            (
-                json!({"mode": "cube", "deck_ids": [1]}),
-                "mode must be `pack`",
-            ),
+            (json!({"deck_ids": [1]}), modes),
+            (json!({"mode": "allocate", "group": "g"}), modes),
             (json!({"mode": "pack"}), neither),
             (
                 json!({"mode": "pack", "deck_ids": [1], "group": "g"}),
