@@ -4,9 +4,9 @@
 # program (MCP stdio), so everything here goes to stderr.
 #
 # The three lines below are pinned per release; keep their NAME="value" form.
-VERSION="0.1.1"
-SHA256_aarch64_apple_darwin="0500b987257450fad8e0853dd66f41b1cbf75537a59efcfad17b1ff4dc2dc9f6"
-SHA256_x86_64_unknown_linux_gnu="a24ec13295d04bb34f6e56fb446b37533450a6da9e3a4f35283b6759ef534e0d"
+VERSION="0.1.6"
+SHA256_aarch64_apple_darwin="98ecd71900ec0fa55525afa9a8e45cfde7677117678357c55e88268e3c898658"
+SHA256_x86_64_unknown_linux_gnu="058c2ad3c62f4df081d116570dc309a69f52228314145881899dceba713dafd9"
 
 set -eu
 
