@@ -1134,7 +1134,7 @@ mod tests {
         assert!(!plan.summary[0].shape, "{:?}", messages(&plan));
     }
 
-    /// Twelve pool printings that meet the shape: 7 creatures; by mana value 1..5+: 2, 4, 3, 2, 1.
+    /// Twelve pool printings that meet the shape: 8 creatures; by mana value 1..5+: 2, 4, 3, 2, 1.
     fn twelve() -> Vec<String> {
         [
             "Alchemist's Gift",
