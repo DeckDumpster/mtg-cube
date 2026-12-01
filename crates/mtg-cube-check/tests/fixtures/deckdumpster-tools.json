@@ -1,0 +1,23 @@
+{
+  "source": "deckdumpster mtg_collector/mcp_server.py TOOLS: the list at 2d2f6ce1 plus update_deck as filed in #685; compared with origin/main 8a4d0fe9, where #685 has landed (48df5d53)",
+  "tools": {
+    "search_cards": ["q", "cursor", "limit"],
+    "get_card": ["printing_id", "set", "collector_number"],
+    "get_cards": ["ids"],
+    "query_help": [],
+    "collection_summary": [],
+    "list_decks": ["group"],
+    "get_deck": ["id"],
+    "create_deck": ["name", "format", "description", "deck_group"],
+    "update_deck": ["id", "name", "description", "format", "deck_group"],
+    "set_deck_lines": ["id", "lines"],
+    "release_deck": ["id"],
+    "delete_deck": ["id"],
+    "validate_deck": ["id"],
+    "list_groups": [],
+    "get_group": ["id", "name"],
+    "create_group": ["name", "description", "format"],
+    "update_group": ["id", "name", "description", "format"],
+    "delete_group": ["id", "decks"]
+  }
+}

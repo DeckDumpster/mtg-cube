@@ -35,6 +35,9 @@ meet the 12-spell shape (the creature and curve rules of `pack`, one printing pe
 rarity) and each pack whose open slots cannot be filled. `verbose` (`--verbose`) adds `reserve`
 and `shared` lines; `fill` (`--fill`) chooses cards for the open slots.
 
+The plugin's `mtg-jumpstart-cube` skill (`skills/mtg-jumpstart-cube/SKILL.md`) tells Claude
+Code how to audit, rotate, seed, plan and save packs with these tools and deckdumpster's.
+
 ## Releasing
 
 1. Tag `v<version>` and push the tag; `release.yml` publishes both binaries and a `SHA256SUMS`.
