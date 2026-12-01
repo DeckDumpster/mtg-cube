@@ -112,8 +112,8 @@ mod tests {
     /// A capture added to the directory and not to the list would go unverified.
     #[test]
     fn every_prod_fixture_file_is_listed() {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/prod");
-        let mut files: Vec<String> = std::fs::read_dir(dir)
+        // Relative to the package directory, where cargo runs its tests.
+        let mut files: Vec<String> = std::fs::read_dir("tests/fixtures/prod")
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .filter(|n| n.starts_with("deck-") && n.ends_with(".json"))

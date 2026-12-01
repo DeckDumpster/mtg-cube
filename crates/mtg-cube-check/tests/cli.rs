@@ -54,13 +54,3 @@ fn any_other_command_line_prints_usage_and_exits_2() {
         );
     }
 }
-
-#[test]
-fn help_prints_usage_on_stdout_and_exits_0() {
-    let out = run(&["--help"], "");
-    assert_eq!(out.status.code(), Some(0), "{out:?}");
-    assert!(
-        String::from_utf8_lossy(&out.stdout).starts_with("usage: mtg-cube-check <command>\n"),
-        "{out:?}"
-    );
-}

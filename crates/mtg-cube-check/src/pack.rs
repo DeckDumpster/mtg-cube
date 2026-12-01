@@ -592,6 +592,9 @@ mod tests {
     fn singleton_fails() {
         let line = fails("singleton", &swapped([(0, BASE, "Priest of Gix")]));
         assert!(line.contains("2 copies of Priest of Gix"), "{line}");
+
+        let line = fails("singleton", &with_line(0, "qty", 2));
+        assert!(line.contains("2 copies of Alchemist's Gift"), "{line}");
     }
 
     #[test]
