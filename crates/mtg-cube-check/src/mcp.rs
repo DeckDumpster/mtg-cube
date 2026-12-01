@@ -1,11 +1,66 @@
-//! `mtg-cube-check mcp`: an MCP server over stdio (newline-delimited JSON-RPC). It offers no
-//! tools yet.
+//! `mtg-cube-check mcp`: the `check_cube` tool over MCP stdio (newline-delimited JSON-RPC). It
+//! fetches decks through a [`Source`] as the CLI's `pack --deck` and `pack --group` do and
+//! answers with the text the CLI prints.
 
 use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+use crate::fetch::{self, Decks, Source};
+
 const PROTOCOL: &str = "2025-06-18";
+
+/// Opens the site for one call.
+pub type Open = dyn Fn() -> Result<Box<dyn Source>, String>;
+
+fn tool() -> Value {
+    json!({
+        "name": "check_cube",
+        "description": "Check saved deckdumpster decks against the mtg-cube jumpstart rules. Mode `pack` checks each deck as one jumpstart pack. Name the decks by `deck_ids` or by `group`, not both; the checker fetches them itself and verifies each deck's lines_digest. Returns `ok`, or one `FAIL <rule>: <what is wrong>` line per broken rule; with more than one deck every line starts `deck <id> <name>: `.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {"type": "string", "enum": ["pack"]},
+                "deck_ids": {"type": "array", "items": {"type": "integer"}, "description": "Saved deck ids."},
+                "group": {"type": "string", "description": "A deck group: every deck in it."}
+            },
+            "required": ["mode"],
+            "additionalProperties": false
+        }
+    })
+}
+
+/// The decks a call names: exactly one of `deck_ids` and `group`.
+fn named_decks(args: &Value) -> Result<Decks, String> {
+    let given = |key: &str| args.get(key).filter(|v| !v.is_null());
+    match (given("deck_ids"), given("group")) {
+        (Some(ids), None) => ids
+            .as_array()
+            .and_then(|ids| ids.iter().map(Value::as_i64).collect())
+            .map(Decks::Ids)
+            .ok_or_else(|| "deck_ids must be an array of integers".to_string()),
+        (None, Some(group)) => group
+            .as_str()
+            .map(|g| Decks::Group(g.to_string()))
+            .ok_or_else(|| "group must be a string".to_string()),
+        _ => Err("name the decks by deck_ids or by group, not both or neither".to_string()),
+    }
+}
+
+/// Runs one `check_cube` call: the verdict text and whether it is an error (a deck the checker
+/// could not fetch or judge; a rule failure is a result).
+fn check_cube(args: &Value, src: &dyn Source) -> (String, bool) {
+    if args["mode"] != "pack" {
+        return ("mode must be `pack`".to_string(), true);
+    }
+    match named_decks(args) {
+        Ok(decks) => {
+            let (code, text) = fetch::check_packs(src, decks);
+            (text, code == 2)
+        }
+        Err(e) => (e, true),
+    }
+}
 
 fn reply(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -16,31 +71,45 @@ fn error(id: &Value, code: i64, message: &str) -> Value {
 }
 
 /// The reply to one message; a notification (no `id`) gets none.
-fn handle(msg: &Value) -> Option<Value> {
+fn handle(msg: &Value, open: &Open) -> Option<Value> {
     let id = msg.get("id")?;
+    let params = &msg["params"];
     Some(match msg["method"].as_str() {
         Some("initialize") => reply(
             id,
             json!({
-                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(PROTOCOL),
+                "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "mtg-cube-check", "version": env!("CARGO_PKG_VERSION")},
             }),
         ),
-        Some("tools/list") => reply(id, json!({"tools": []})),
+        Some("ping") => reply(id, json!({})),
+        Some("tools/list") => reply(id, json!({"tools": [tool()]})),
+        Some("tools/call") if params["name"] == "check_cube" => {
+            let (text, is_error) = match open() {
+                Ok(src) => check_cube(&params["arguments"], src.as_ref()),
+                Err(e) => (e, true),
+            };
+            reply(
+                id,
+                json!({"content": [{"type": "text", "text": text}], "isError": is_error}),
+            )
+        }
+        Some("tools/call") => error(id, -32602, "unknown tool"),
         _ => error(id, -32601, "method not found"),
     })
 }
 
-/// Serves requests from `input` until it closes.
-pub fn serve(input: impl BufRead, mut out: impl Write) -> Result<(), String> {
+/// Serves requests from `input` until it closes. `open` is called once per tool call, so a
+/// token Claude Code refreshed in between is picked up.
+pub fn serve(input: impl BufRead, mut out: impl Write, open: &Open) -> Result<(), String> {
     for line in input.lines() {
         let line = line.map_err(|e| e.to_string())?;
         if line.trim().is_empty() {
             continue;
         }
         let response = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(&msg),
+            Ok(msg) => handle(&msg, open),
             Err(e) => Some(error(&Value::Null, -32700, &format!("parse error: {e}"))),
         };
         if let Some(r) = response {
@@ -55,11 +124,36 @@ pub fn serve(input: impl BufRead, mut out: impl Write) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::site::{Mcp, NOT_SIGNED_IN};
+    use std::cell::Cell;
     use std::io::Cursor;
+    use std::rc::Rc;
+
+    /// A site no call should reach into.
+    struct Unreached;
+
+    impl Source for Unreached {
+        fn list_group(&self, group: &str) -> Result<Vec<i64>, String> {
+            panic!("listed {group}")
+        }
+        fn deck(&self, id: i64) -> Result<Value, String> {
+            panic!("fetched {id}")
+        }
+    }
+
+    fn call(args: Value) -> String {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "check_cube", "arguments": args}})
+        .to_string()
+    }
 
     fn replies(input: &str) -> Vec<Value> {
+        replies_with(input, &|| Ok(Box::new(Unreached)))
+    }
+
+    fn replies_with(input: &str, open: &Open) -> Vec<Value> {
         let mut out = Vec::new();
-        serve(Cursor::new(input), &mut out).unwrap();
+        serve(Cursor::new(input), &mut out, open).unwrap();
         String::from_utf8(out)
             .unwrap()
             .lines()
@@ -68,13 +162,13 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_initialized_and_lists_no_tools() {
+    fn a_session_is_initialized_and_answers_ping() {
         let r = replies(concat!(
             r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#,
             "\n",
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
             "\n",
-            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
             "\n",
         ));
         assert_eq!(r.len(), 2, "the notification gets no reply: {r:?}");
@@ -87,7 +181,89 @@ mod tests {
             env!("CARGO_PKG_VERSION")
         );
         assert_eq!(r[1]["id"], 2);
-        assert_eq!(r[1]["result"]["tools"], json!([]));
+        assert_eq!(r[1]["result"], json!({}));
+    }
+
+    #[test]
+    fn tools_list_offers_check_cube_pack() {
+        let r = replies(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+        let tools = r[0]["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1, "{tools:?}");
+        assert_eq!(tools[0]["name"], "check_cube");
+        assert!(
+            tools[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("fetches them itself and verifies each deck's lines_digest")
+        );
+        let schema = &tools[0]["inputSchema"];
+        assert_eq!(schema["properties"]["mode"]["enum"], json!(["pack"]));
+        assert_eq!(schema["properties"]["deck_ids"]["items"]["type"], "integer");
+        assert_eq!(schema["properties"]["group"]["type"], "string");
+        assert_eq!(schema["additionalProperties"], json!(false));
+    }
+
+    #[test]
+    fn no_sign_in_is_a_tool_error() {
+        let r = replies_with(&call(json!({"mode": "pack", "deck_ids": [35]})), &|| {
+            Mcp::Absent.token()?;
+            unreachable!("there is no token")
+        });
+        assert_eq!(
+            r[0]["result"],
+            json!({"content": [{"type": "text", "text": NOT_SIGNED_IN}], "isError": true})
+        );
+    }
+
+    #[test]
+    fn the_site_is_opened_once_for_each_call() {
+        let opens = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&opens);
+        let one = call(json!({"mode": "pack"}));
+        replies_with(&format!("{one}\n{one}\n"), &move || {
+            counted.set(counted.get() + 1);
+            Ok(Box::new(Unreached))
+        });
+        assert_eq!(opens.get(), 2);
+    }
+
+    #[test]
+    fn arguments_that_do_not_name_decks_are_tool_errors() {
+        let neither = "name the decks by deck_ids or by group, not both or neither";
+        let integers = "deck_ids must be an array of integers";
+        for (args, why) in [
+            (json!({"deck_ids": [1]}), "mode must be `pack`"),
+            (
+                json!({"mode": "cube", "deck_ids": [1]}),
+                "mode must be `pack`",
+            ),
+            (json!({"mode": "pack"}), neither),
+            (
+                json!({"mode": "pack", "deck_ids": [1], "group": "g"}),
+                neither,
+            ),
+            (json!({"mode": "pack", "deck_ids": []}), "deck_ids is empty"),
+            (json!({"mode": "pack", "deck_ids": 1}), integers),
+            (json!({"mode": "pack", "deck_ids": ["1"]}), integers),
+            (
+                json!({"mode": "pack", "group": 3}),
+                "group must be a string",
+            ),
+        ] {
+            let r = replies(&call(args.clone()));
+            assert_eq!(
+                r[0]["result"],
+                json!({"content": [{"type": "text", "text": why}], "isError": true}),
+                "{args}"
+            );
+        }
+    }
+
+    #[test]
+    fn another_tool_is_unknown() {
+        let r =
+            replies(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"nope"}}"#);
+        assert_eq!(r[0]["error"]["code"], -32602);
     }
 
     #[test]

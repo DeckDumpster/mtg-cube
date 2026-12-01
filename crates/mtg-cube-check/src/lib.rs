@@ -1,10 +1,15 @@
 //! Checks for the mtg-cube jumpstart cube.
 
 pub mod digest;
+pub mod fetch;
+#[cfg(test)]
+mod loopback;
 pub mod mcp;
+pub mod mcp_client;
 pub mod pack;
 #[cfg(test)]
 mod prod;
+pub mod site;
 
 /// One line of a check's report.
 #[derive(Debug, Clone, PartialEq, Eq)]
