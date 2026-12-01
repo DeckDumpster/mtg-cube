@@ -61,6 +61,20 @@ pub(crate) fn identity(served: Option<&str>) -> Result<Vec<char>, String> {
         .collect()
 }
 
+/// The type line of a card's front face, which alone decides what the card is: in `pack`'s
+/// rules and in `allocate`'s picks.
+pub(crate) fn front_face(type_line: &str) -> &str {
+    type_line.split(" // ").next().unwrap_or(type_line)
+}
+
+pub(crate) fn is_land_type(type_line: &str) -> bool {
+    front_face(type_line).contains("Land")
+}
+
+pub(crate) fn is_creature_type(type_line: &str) -> bool {
+    front_face(type_line).contains("Creature")
+}
+
 struct Line {
     qty: u64,
     reserved: u64,
@@ -69,13 +83,8 @@ struct Line {
 }
 
 impl Line {
-    fn front_type(&self) -> &str {
-        let types = &self.card.type_line;
-        types.split(" // ").next().unwrap_or(types)
-    }
-
     fn is_land(&self) -> bool {
-        self.front_type().contains("Land")
+        is_land_type(&self.card.type_line)
     }
 
     fn is_basic(&self) -> bool {
@@ -311,7 +320,7 @@ fn rarity(pack: &Pack) -> Option<Failure> {
 fn creatures(pack: &Pack) -> Option<Failure> {
     let n = copies(
         pack.spells()
-            .filter(|l| l.front_type().contains("Creature")),
+            .filter(|l| is_creature_type(&l.card.type_line)),
     );
     let wrong = !CREATURES.contains(&n);
     broken(
