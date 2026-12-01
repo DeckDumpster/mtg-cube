@@ -36,7 +36,7 @@ pub struct McpClient {
 type Reply = (Value, Option<String>);
 
 fn late(deadline: Duration) -> String {
-    format!("/mcp: no reply within {deadline:?}")
+    format!("no reply within {deadline:?}")
 }
 
 /// A body that cannot be read past the request's deadline. reqwest's blocking timeout starts
