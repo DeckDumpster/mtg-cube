@@ -201,7 +201,9 @@ impl McpClient {
         std::thread::spawn(move || {
             let _ = send.send(exchange(request, id, end, deadline));
         });
-        receive.recv_timeout(deadline).map_err(|_| late(deadline))?
+        receive
+            .recv_timeout(deadline)
+            .map_err(|_| format!("/mcp: {}", late(deadline)))?
     }
 }
 
