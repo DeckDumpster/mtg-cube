@@ -39,7 +39,7 @@ fn mcp_serves_stdin_to_stdout_until_it_closes() {
         .collect();
     assert_eq!(replies.len(), 2, "{replies:?}");
     assert_eq!(replies[0]["result"]["serverInfo"]["name"], "mtg-cube-check");
-    assert_eq!(replies[1]["result"]["tools"], serde_json::json!([]));
+    assert_eq!(replies[1]["result"]["tools"][0]["name"], "check_cube");
 }
 
 #[test]
