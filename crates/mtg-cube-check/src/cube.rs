@@ -339,6 +339,14 @@ mod tests {
     }
 
     impl Source for Fixture {
+        fn search(&self, q: &str) -> Result<Vec<Value>, String> {
+            Err(format!("a cube check searched {q}"))
+        }
+
+        fn lookup(&self, ids: &[&str]) -> Result<Vec<Value>, String> {
+            Err(format!("a cube check looked up {ids:?}"))
+        }
+
         fn list_group(&self, group: &str) -> Result<Vec<i64>, String> {
             let ids = self.decks.iter().map(|d| d["deck"]["id"].as_i64().unwrap());
             Ok(if group == GROUP {

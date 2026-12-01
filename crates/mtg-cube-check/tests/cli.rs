@@ -54,3 +54,39 @@ fn any_other_command_line_prints_usage_and_exits_2() {
         );
     }
 }
+
+#[test]
+fn allocate_without_a_group_or_plan_or_with_a_misread_option_prints_usage() {
+    for args in [
+        &["allocate"][..],
+        &["allocate", "--fill", "--verbose"],
+        &["allocate", "--group"],
+        &["allocate", "--plan"],
+        &["allocate", "--group", "g", "--group", "h"],
+        &["allocate", "--plan", "p", "--plan", "q"],
+        &["allocate", "--group", "g", "--nope"],
+    ] {
+        let out = run(args, "");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            "usage: mtg-cube-check <command>\n",
+            "{args:?}"
+        );
+    }
+}
+
+/// The plan is read before the site is opened, so neither case needs a sign-in.
+#[test]
+fn allocate_names_a_plan_file_it_cannot_use() {
+    let not_json = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+    for (path, why) in [
+        ("/no/such/plan.json", "cannot read /no/such/plan.json: "),
+        (not_json, "Cargo.toml is not JSON: "),
+    ] {
+        let out = run(&["allocate", "--plan", path, "--fill"], "");
+        assert_eq!(out.status.code(), Some(2), "{path}: {out:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(why), "{path}: {err}");
+    }
+}
