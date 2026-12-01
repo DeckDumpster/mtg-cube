@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::Failure;
 use crate::digest::{DIGEST_CARD_FIELDS, count, verify_digest};
+use crate::{Failure, Kind};
 
 /// Each colour's letter and the basic land type that produces it.
 const COLOURS: [(char, &str); 5] = [
@@ -30,6 +30,16 @@ struct Card {
     min_rarity: String,
 }
 
+/// Whether a card of this type line is a basic land.
+pub(crate) fn is_basic(type_line: &str) -> bool {
+    type_line.contains("Basic")
+}
+
+/// Whether the rules count a card of this `min_rarity` as rare or mythic.
+pub(crate) fn is_high_rarity(min_rarity: &str) -> bool {
+    matches!(min_rarity, "rare" | "mythic")
+}
+
 struct Line {
     qty: u64,
     reserved: u64,
@@ -48,7 +58,7 @@ impl Line {
     }
 
     fn is_basic(&self) -> bool {
-        self.card.type_line.contains("Basic")
+        is_basic(&self.card.type_line)
     }
 
     /// The symbols of the mana cost, per face, each as the text between its braces.
@@ -190,11 +200,7 @@ fn copies<'a>(lines: impl Iterator<Item = &'a Line>) -> u64 {
 
 /// One line for `rule` naming everything wrong with it, if anything is.
 fn broken(rule: &'static str, problems: Vec<String>) -> Option<Failure> {
-    (!problems.is_empty()).then(|| Failure {
-        rule,
-        message: problems.join("; "),
-        note: false,
-    })
+    (!problems.is_empty()).then(|| Failure::new(Kind::Fail, rule, problems.join("; ")))
 }
 
 fn shape(pack: &Pack) -> Option<Failure> {
@@ -260,7 +266,7 @@ fn rarity(pack: &Pack) -> Option<Failure> {
     let high: Vec<&Line> = pack
         .lines
         .iter()
-        .filter(|l| matches!(l.card.min_rarity.as_str(), "rare" | "mythic"))
+        .filter(|l| is_high_rarity(&l.card.min_rarity))
         .collect();
     let total = copies(high.iter().copied());
     let mythics = copies(
@@ -358,10 +364,9 @@ fn uncommons(pack: &Pack) -> Option<Failure> {
             .iter()
             .filter(|l| l.card.min_rarity == "uncommon"),
     );
-    (!(3..=5).contains(&n)).then(|| Failure {
-        rule: "uncommons",
-        message: format!("{n} uncommons, usually 3-5"),
-        note: true,
+    (!(3..=5).contains(&n)).then(|| {
+        let message = format!("{n} uncommons, usually 3-5");
+        Failure::new(Kind::Note, "uncommons", message)
     })
 }
 
