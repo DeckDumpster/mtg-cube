@@ -13,7 +13,16 @@ const LAUNCHER: &str = concat!(
     "/../../bin/mtg-cube-check-launch"
 );
 const TARGET: &str = "x86_64-unknown-linux-gnu";
+const MAC_TARGET: &str = "aarch64-apple-darwin";
 const CACHED: &str = "mtg-cube-check-9.9.9-x86_64-unknown-linux-gnu";
+
+/// A command that inherits only `PATH`, so the caller's proxy, `HOME` or cache variables cannot
+/// change what a test does.
+fn clean_sh() -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.env_clear().env("PATH", std::env::var("PATH").unwrap());
+    cmd
+}
 
 /// A scratch directory holding a release, a cache, a `uname` stub and a launcher copy.
 struct Fixture(PathBuf);
@@ -25,7 +34,7 @@ impl Drop for Fixture {
 }
 
 fn sh(script: &str, args: &[&Path]) -> String {
-    let out = Command::new("sh")
+    let out = clean_sh()
         .args(["-c", script, "sh"])
         .args(args)
         .output()
@@ -50,13 +59,15 @@ impl Fixture {
         fs::create_dir_all(dir.join("rel/v9.9.9")).unwrap();
         fs::create_dir_all(dir.join("stub")).unwrap();
         let f = Fixture(dir);
-        executable(&f.release(), "echo \"fake-check $*\"");
+        for target in [TARGET, MAC_TARGET] {
+            executable(&f.release(target), "echo \"fake-check $*\"");
+        }
         f.platform("Linux", "x86_64");
         f
     }
 
-    fn release(&self) -> PathBuf {
-        self.0.join(format!("rel/v9.9.9/mtg-cube-check-{TARGET}"))
+    fn release(&self, target: &str) -> PathBuf {
+        self.0.join(format!("rel/v9.9.9/mtg-cube-check-{target}"))
     }
 
     fn cache(&self) -> PathBuf {
@@ -71,16 +82,24 @@ impl Fixture {
     }
 
     fn good_pin(&self) -> String {
+        self.good_pin_for(TARGET)
+    }
+
+    fn good_pin_for(&self, target: &str) -> String {
         let out = sh(
             "if command -v sha256sum >/dev/null 2>&1; then sha256sum \"$1\"; else shasum -a 256 \"$1\"; fi",
-            &[&self.release()],
+            &[&self.release(target)],
         );
         out.split_whitespace().next().unwrap().to_string()
     }
 
     /// A launcher copy pinned to release 9.9.9 with `pin` for the stubbed target.
     fn pinned(&self, pin: &str) -> PathBuf {
-        let var = format!("SHA256_{}=", TARGET.replace('-', "_"));
+        self.pinned_for(TARGET, pin)
+    }
+
+    fn pinned_for(&self, target: &str, pin: &str) -> PathBuf {
+        let var = format!("SHA256_{}=", target.replace('-', "_"));
         let mut rewritten = 0;
         let text: String = fs::read_to_string(LAUNCHER)
             .unwrap()
@@ -103,17 +122,24 @@ impl Fixture {
         path
     }
 
-    fn run(&self, launcher: &Path) -> Output {
+    /// `launcher mcp` with the `uname` stub in front of `PATH` and nothing else set.
+    fn command(&self, launcher: &Path) -> Command {
         let path = std::env::var("PATH").unwrap();
-        Command::new("sh")
-            .arg(launcher)
+        let mut cmd = clean_sh();
+        cmd.arg(launcher)
             .arg("mcp")
-            .env("PATH", format!("{}:{path}", self.0.join("stub").display()))
+            .env("PATH", format!("{}:{path}", self.0.join("stub").display()));
+        cmd
+    }
+
+    fn release_base(&self) -> String {
+        format!("file://{}", self.0.join("rel").display())
+    }
+
+    fn run(&self, launcher: &Path) -> Output {
+        self.command(launcher)
             .env("CLAUDE_PLUGIN_DATA", self.cache())
-            .env(
-                "MTG_CUBE_CHECK_RELEASE_BASE",
-                format!("file://{}", self.0.join("rel").display()),
-            )
+            .env("MTG_CUBE_CHECK_RELEASE_BASE", self.release_base())
             .output()
             .unwrap()
     }
@@ -145,7 +171,7 @@ fn a_cached_binary_is_run_without_a_download() {
     let f = Fixture::new("cached");
     let launcher = f.pinned(&f.good_pin());
     assert!(f.run(&launcher).status.success());
-    fs::remove_file(f.release()).unwrap();
+    fs::remove_file(f.release(TARGET)).unwrap();
     let out = f.run(&launcher);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(text(&out.stdout), "fake-check mcp\n");
@@ -188,4 +214,56 @@ fn an_unsupported_platform_is_refused_by_name() {
 fn the_launcher_as_shipped_refuses_because_nothing_is_pinned() {
     let f = Fixture::new("unpinned");
     assert_refused(&f.run(Path::new(LAUNCHER)), "no release is pinned");
+}
+
+#[test]
+fn apple_silicon_runs_the_darwin_asset_against_the_darwin_pin() {
+    let f = Fixture::new("darwin");
+    let launcher = f.pinned_for(MAC_TARGET, &f.good_pin_for(MAC_TARGET));
+    f.platform("Darwin", "arm64");
+    let out = f.run(&launcher);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(text(&out.stdout), "fake-check mcp\n");
+    let cached = format!("mtg-cube-check-9.9.9-{MAC_TARGET}");
+    assert!(f.cache().join(cached).is_file());
+}
+
+#[test]
+fn without_plugin_data_the_cache_is_under_xdg_then_home() {
+    let f = Fixture::new("fallback");
+    let launcher = f.pinned(&f.good_pin());
+    let home = f.0.join("home");
+    let xdg = f.0.join("xdg");
+    for (xdg_set, dir) in [
+        (true, xdg.join("mtg-cube-check")),
+        (false, home.join(".cache/mtg-cube-check")),
+    ] {
+        let mut cmd = f.command(&launcher);
+        cmd.env("MTG_CUBE_CHECK_RELEASE_BASE", f.release_base())
+            .env("HOME", &home);
+        if xdg_set {
+            cmd.env("XDG_CACHE_HOME", &xdg);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(dir.join(CACHED).is_file(), "nothing cached in {dir:?}");
+    }
+}
+
+#[test]
+fn the_default_release_base_is_the_github_releases_of_this_repo() {
+    let f = Fixture::new("default-base");
+    // A `curl` that fails, so the URL is reported and no network is used.
+    executable(&f.0.join("stub/curl"), "exit 22");
+    let out = f
+        .command(&f.pinned(&f.good_pin()))
+        .env("CLAUDE_PLUGIN_DATA", f.cache())
+        .output()
+        .unwrap();
+    assert_refused(
+        &out,
+        &format!(
+            "cannot download https://github.com/DeckDumpster/mtg-cube/releases/download/v9.9.9/mtg-cube-check-{TARGET}"
+        ),
+    );
 }
