@@ -6,8 +6,38 @@ use serde_json::Value;
 /// `bin/mtg-cube-check-launch`, spelled with `_` for `-`.
 const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
 
-/// The directories whose files an installed plugin is updated for, besides `.mcp.json`.
-const PLUGIN_DIRS: [&str; 3] = ["crates/", "skills/", "bin/"];
+/// The paths an installed plugin is updated for: each is a file, or a directory of such files.
+const PLUGIN_PATHS: [&str; 4] = ["crates", "skills", "bin", ".mcp.json"];
+
+const RELEASE_BASE: &str = "https://github.com/DeckDumpster/mtg-cube/releases/download";
+
+/// Where release `version` publishes its SHA256SUMS. `base` replaces the GitHub releases URL
+/// unless it is empty, as the launcher's `MTG_CUBE_CHECK_RELEASE_BASE` does.
+pub fn sums_url(base: Option<&str>, version: &str) -> String {
+    let base = base.filter(|b| !b.is_empty()).unwrap_or(RELEASE_BASE);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    format!("{base}/v{version}/SHA256SUMS")
+}
+
+/// The `git` arguments that list the plugin files changed since `base`. `-z` keeps git from
+/// quoting unusual paths, which would hide them from [`check_bump`].
+pub fn diff_args(base: &str) -> Vec<&str> {
+    let mut args = vec!["diff", "--name-only", "-z", base, "--"];
+    args.extend(PLUGIN_PATHS);
+    args
+}
+
+/// The paths in the output of [`diff_args`].
+pub fn changed_paths(diff: &str) -> Vec<String> {
+    diff.split_terminator('\0').map(str::to_string).collect()
+}
+
+fn is_plugin_path(path: &str) -> bool {
+    PLUGIN_PATHS.iter().any(|entry| {
+        path.strip_prefix(entry)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
 
 /// The checksum of the asset `name` in a SHA256SUMS: 64 lowercase hex digits, a space, an
 /// optional `*` (binary mode) or second space (text mode), then the name.
@@ -72,10 +102,7 @@ pub fn check_bump(
     base_plugin_json: &str,
     changed: &[String],
 ) -> Result<(), String> {
-    let touches_plugin = changed
-        .iter()
-        .any(|path| path == ".mcp.json" || PLUGIN_DIRS.iter().any(|dir| path.starts_with(dir)));
-    if !touches_plugin {
+    if !changed.iter().any(|path| is_plugin_path(path)) {
         return Ok(());
     }
     let version = plugin_version(plugin_json, "this tree's")?;
@@ -172,6 +199,47 @@ mod tests {
     fn the_shipped_launcher_can_be_pinned() {
         let shipped = include_str!("../../../bin/mtg-cube-check-launch");
         pin(shipped, "1.2.3", &(darwin_row() + &linux_row("  "))).unwrap();
+    }
+
+    #[test]
+    fn sums_come_from_the_release_the_launcher_downloads_from() {
+        let url = sums_url(None, "v1.2.3");
+        assert!(url.ends_with("/v1.2.3/SHA256SUMS"), "{url}");
+        let base = url.trim_end_matches("/v1.2.3/SHA256SUMS");
+        let shipped = include_str!("../../../bin/mtg-cube-check-launch");
+        assert!(shipped.contains(&format!(":-{base}}}")), "{base}");
+        assert_eq!(sums_url(Some(""), "1.2.3"), url);
+        assert_eq!(
+            sums_url(Some("file:///rel"), "1.2.3"),
+            "file:///rel/v1.2.3/SHA256SUMS"
+        );
+    }
+
+    #[test]
+    fn the_diff_lists_every_plugin_path_since_the_base() {
+        assert_eq!(
+            diff_args("origin/main"),
+            [
+                "diff",
+                "--name-only",
+                "-z",
+                "origin/main",
+                "--",
+                "crates",
+                "skills",
+                "bin",
+                ".mcp.json"
+            ]
+        );
+    }
+
+    #[test]
+    fn changed_paths_are_split_on_nul() {
+        assert_eq!(
+            changed_paths("bin/a b\0skills/é\0"),
+            ["bin/a b", "skills/é"]
+        );
+        assert!(changed_paths("").is_empty());
     }
 
     fn manifest(version: &str) -> String {

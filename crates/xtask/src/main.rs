@@ -5,7 +5,6 @@ use std::path::Path;
 use std::process::{Command, ExitCode};
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-const RELEASE_BASE: &str = "https://github.com/DeckDumpster/mtg-cube/releases/download";
 const USAGE: &str = "usage: xtask pin-release <version> | xtask check-version-bump <base-ref>";
 
 /// The stdout of a command run at the repository root; its stderr goes to ours.
@@ -28,11 +27,11 @@ fn output(program: &str, args: &[&str]) -> Result<String, String> {
 
 fn pin_release(version: &str) -> Result<(), String> {
     let version = version.strip_prefix('v').unwrap_or(version);
-    let base = std::env::var("MTG_CUBE_CHECK_RELEASE_BASE")
-        .ok()
-        .filter(|base| !base.is_empty())
-        .unwrap_or_else(|| RELEASE_BASE.to_string());
-    let sums = output("curl", &["-fsSL", &format!("{base}/v{version}/SHA256SUMS")])?;
+    let base = std::env::var("MTG_CUBE_CHECK_RELEASE_BASE").ok();
+    let sums = output(
+        "curl",
+        &["-fsSL", &xtask::sums_url(base.as_deref(), version)],
+    )?;
     let path = Path::new(ROOT).join("bin/mtg-cube-check-launch");
     let launcher =
         fs::read_to_string(&path).map_err(|e| format!("cannot read the launcher: {e}"))?;
@@ -43,22 +42,7 @@ fn pin_release(version: &str) -> Result<(), String> {
 }
 
 fn check_version_bump(base: &str) -> Result<(), String> {
-    // -z keeps git from quoting unusual paths, which would hide them from the prefix match.
-    let diff = [
-        "diff",
-        "--name-only",
-        "-z",
-        base,
-        "--",
-        "crates",
-        "skills",
-        "bin",
-        ".mcp.json",
-    ];
-    let changed: Vec<String> = output("git", &diff)?
-        .split_terminator('\0')
-        .map(str::to_string)
-        .collect();
+    let changed = xtask::changed_paths(&output("git", &xtask::diff_args(base))?);
     let base_plugin = output(
         "git",
         &["show", &format!("{base}:.claude-plugin/plugin.json")],
