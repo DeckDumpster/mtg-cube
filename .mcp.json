@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "deckdumpster": {
+      "type": "http",
+      "url": "https://magic.dumpster.cards/mcp"
+    },
+    "mtg-cube-check": {
+      "type": "stdio",
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/mtg-cube-check-launch",
+      "args": ["mcp"]
+    }
+  }
+}
