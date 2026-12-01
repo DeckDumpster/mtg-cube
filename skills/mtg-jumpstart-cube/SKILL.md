@@ -25,8 +25,8 @@ it.
   either of its colours. A second colour passes only where it appears in the mana cost in hybrid
   symbols that also name the pack's colour; a second colour from an activation cost or other rules
   text fails. The pack's colour is the one in the most spells' identities (`colour`).
-- **Singleton** by oracle id, except basics: another printing of a card is the same card
-  (`singleton`).
+- **Singleton**, except basics: a pack holds one copy of a card, and another printing of it is
+  the same card. `check_cube` matches by card name (`singleton`).
 - **Rare and mythic:** 2-3, as (M+R), (R+R), (M+R+R) or (R+R+R), lands included (`rarity`). They
   are counted by `min_rarity`, the lowest rarity of any printing of the card, not by the printing
   you own. A card printed at uncommon anywhere frees a rare slot, which leaves the rare slots for

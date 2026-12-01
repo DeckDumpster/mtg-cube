@@ -56,19 +56,30 @@ fn bullets(skill: &str) -> Vec<&str> {
     section.lines().filter(|l| l.starts_with("- ")).collect()
 }
 
+/// The arguments between a bullet's parentheses: `none`, or backticked names split by commas.
+fn arguments(listed: &str) -> Option<Vec<&str>> {
+    if listed == "none" {
+        return Some(Vec::new());
+    }
+    listed
+        .split(", ")
+        .map(|a| a.strip_prefix('`')?.strip_suffix('`'))
+        .collect()
+}
+
 /// What is wrong with one bullet: its form, its tool, or an argument the tool does not take.
 fn problems(bullet: &str, recorded: &Recorded) -> Vec<String> {
     let parts = bullet
         .strip_prefix("- `")
         .and_then(|rest| rest.split_once("` ("))
-        .and_then(|(tool, rest)| Some((tool, rest.split_once("):")?.0)));
+        .and_then(|(tool, rest)| Some((tool, arguments(rest.split_once("):")?.0)?)));
     let Some((tool, args)) = parts else {
         return vec![format!("malformed bullet: {bullet}")];
     };
     let Some(takes) = recorded.tools.get(tool) else {
         return vec![format!("deckdumpster has no tool `{tool}`")];
     };
-    ticks(args)
+    args.into_iter()
         .filter(|arg| !takes.iter().any(|t| t == arg))
         .map(|arg| format!("`{tool}` takes no argument `{arg}`; it takes {takes:?}"))
         .collect()
@@ -86,7 +97,17 @@ fn the_skill_names_only_deckdumpster_tools_and_arguments_that_exist() {
         wrong.len() == 1 && wrong[0].starts_with("`update_deck` takes no argument `group`"),
         "{wrong:?}"
     );
-    assert!(!problems("- `get_deck` takes `id`", &recorded).is_empty());
+    for malformed in [
+        "- `get_deck` takes `id`",
+        "- `update_deck` (id, group): x",
+        "- `update_deck` (`id`, group): x",
+    ] {
+        let found = problems(malformed, &recorded);
+        assert!(
+            found.len() == 1 && found[0].starts_with("malformed bullet"),
+            "{malformed}: {found:?}"
+        );
+    }
 
     let bullets = bullets(SKILL);
     assert!(!bullets.is_empty(), "the tools section has no bullet");
