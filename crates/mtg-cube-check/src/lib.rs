@@ -1,5 +1,8 @@
 //! Checks for the mtg-cube jumpstart cube.
 
+use std::ops::RangeInclusive;
+
+pub mod allocate;
 pub mod cube;
 pub mod digest;
 pub mod fetch;
@@ -10,7 +13,20 @@ pub mod mcp_client;
 pub mod pack;
 #[cfg(test)]
 mod prod;
+#[cfg(test)]
+mod recorded;
 pub mod site;
+
+/// The spells of a jumpstart pack.
+pub const PACK_SPELLS: u64 = 12;
+/// The creature spells a pack holds.
+pub const CREATURES: RangeInclusive<u64> = 5..=9;
+/// The spells at mana value 2 and 3 together; a pack has at least one of each.
+pub const TWO_AND_THREE: RangeInclusive<u64> = 4..=10;
+/// The least mana value of a pack's expensive spells.
+pub const HIGH_MV: f64 = 5.0;
+/// The most expensive spells a pack holds.
+pub const MAX_HIGH_MV: u64 = 4;
 
 /// What a report line says about the check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

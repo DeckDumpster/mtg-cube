@@ -6,29 +6,65 @@ use std::io::{BufRead, Write};
 
 use serde_json::{Value, json};
 
+use crate::allocate;
 use crate::cube::{self, Mode};
 use crate::fetch::{self, Decks, Source};
+use crate::{CREATURES, HIGH_MV, MAX_HIGH_MV, PACK_SPELLS, TWO_AND_THREE};
 
 const PROTOCOL: &str = "2025-06-18";
 
 /// Opens the site for one call.
 pub type Open = dyn Fn() -> Result<Box<dyn Source>, String>;
 
+/// What `allocate` does, with the pack shape it judges.
+fn allocate_description() -> String {
+    let (least, most) = (CREATURES.start(), CREATURES.end());
+    let (low, high) = (TWO_AND_THREE.start(), TWO_AND_THREE.end());
+    format!(
+        "Mode `allocate` plans unassigned copies across packs before any is saved: give `group` \
+         (saved packs, which hold their printings) and/or `plan`, not `deck_ids`. It answers one \
+         line per pack (its picks of {PACK_SPELLS} spells, its eligible pool, whether the \
+         {PACK_SPELLS}-spell shape can be met: {least}-{most} creatures, no MV 0, MV 2 and 3 \
+         each at least 1 and {low}-{high} together, at most {MAX_HIGH_MV} at MV {HIGH_MV} or \
+         more, one printing per card; rarity is left to `pack`) and a `FAIL allocation: ` line \
+         for each printing wanted by more packs than it has unassigned copies. `verbose` adds \
+         the `reserve` and `shared` lines; `fill` chooses cards for each pack's open slots to \
+         prove they can be filled."
+    )
+}
+
 fn tool() -> Value {
-    json!({
+    let mut tool = json!({
         "name": "check_cube",
         "description": "Check saved deckdumpster decks against the mtg-cube jumpstart rules. The checker fetches them itself and verifies each deck's lines_digest. Mode `pack` checks each deck as one jumpstart pack; name the decks by `deck_ids` or by `group`, not both. It returns `ok`, or one `FAIL <rule>: <what is wrong>` line per broken rule; with more than one deck every line starts `deck <id> <name>: `. Modes `cube` and `copies` take `group` and check its decks together. `cube` gives each deck `deck <id>: ok` or its `FAIL deck <id>: <rule>: ` lines, then the cube rules: `cube-copies` (no printing is used more times than it is owned), `cube-singleton` (a card whose min_rarity is rare or mythic is in at most one pack) and `cube-overlap` (an `overlap` line for each pair of packs sharing 3 or more nonbasic cards; a report, never a failure). `copies` runs `cube-copies` alone, for a partial or test group.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "mode": {"type": "string", "enum": ["pack", "cube", "copies"]},
+                "mode": {"type": "string", "enum": ["pack", "cube", "copies", "allocate"]},
                 "deck_ids": {"type": "array", "items": {"type": "integer"}, "description": "Saved deck ids."},
-                "group": {"type": "string", "description": "A deck group: every deck in it."}
+                "group": {"type": "string", "description": "A deck group: every deck in it."},
+                "plan": {"type": "object"},
+                "verbose": {"type": "boolean", "description": "allocate only: add a reserve line for each contested printing id and a shared line for each printing several packs take with a copy for each."},
+                "fill": {"type": "boolean"}
             },
             "required": ["mode"],
             "additionalProperties": false
         }
-    })
+    });
+    let saved_modes = tool["description"].as_str().unwrap_or_default();
+    tool["description"] = json!(format!("{saved_modes} {}", allocate_description()));
+    let properties = &mut tool["inputSchema"]["properties"];
+    properties["plan"]["description"] = json!(format!(
+        "allocate only: {{\"packs\": [{{\"name\", \"queries\"?, \"deck\"?, \"picks\"?}}]}}. \
+         `queries` are search_cards queries the checker runs over unassigned copies to give the \
+         pack its pool; `deck` loads a saved deck id as the pack; `picks` are printing ids, at \
+         most {PACK_SPELLS} spells to a pack, never lands."
+    ));
+    properties["fill"]["description"] = json!(format!(
+        "allocate only: choose cards, by printing id, for the slots a pack leaves open of its \
+         {PACK_SPELLS} spells."
+    ));
+    tool
 }
 
 /// The decks a call names: exactly one of `deck_ids` and `group`.
@@ -58,16 +94,42 @@ fn named_group(mode: &str, args: &Value) -> Result<String, String> {
     }
 }
 
+/// The exit code and text of an `allocate` call: it takes `group`, `plan` or both.
+fn allocate(args: &Value, src: &dyn Source) -> Result<(i32, String), String> {
+    let given = |key: &str| args.get(key).filter(|v| !v.is_null());
+    if given("deck_ids").is_some() {
+        return Err("allocate takes group and/or plan, not deck_ids".to_string());
+    }
+    let group = given("group")
+        .map(|g| g.as_str().ok_or("group must be a string"))
+        .transpose()?;
+    let plan = given("plan");
+    if group.is_none() && plan.is_none() {
+        return Err("allocate needs a group and/or a plan".to_string());
+    }
+    let flag = |key: &str| {
+        given(key).map_or(Ok(false), |v| {
+            v.as_bool()
+                .ok_or_else(|| format!("{key} must be a boolean"))
+        })
+    };
+    let (verbose, fill) = (flag("verbose")?, flag("fill")?);
+    let doc = fetch::allocation(src, group, plan)?;
+    let plan = allocate::allocate_value(&doc, fill)?;
+    Ok(allocate::render(&plan, verbose))
+}
+
 /// Runs one `check_cube` call: the verdict text and whether it is an error (a deck the checker
 /// could not fetch or judge; a rule failure is a result).
 pub fn check_cube(args: &Value, src: &dyn Source) -> (String, bool) {
     let checked = match args["mode"].as_str() {
         Some("pack") => named_decks(args).map(|decks| fetch::check_packs(src, decks)),
+        Some("allocate") => allocate(args, src),
         name => match name.and_then(|name| Some((name, Mode::from_name(name)?))) {
             Some((name, mode)) => {
                 named_group(name, args).map(|group| cube::check_group(src, mode, &group))
             }
-            None => Err("mode must be `pack`, `cube` or `copies`".to_string()),
+            None => Err("mode must be `pack`, `cube`, `copies` or `allocate`".to_string()),
         },
     };
     match checked {
@@ -156,6 +218,12 @@ mod tests {
         fn owned(&self, printing: &fetch::Printing) -> Result<u64, String> {
             panic!("counted {}", printing.id)
         }
+        fn search(&self, q: &str) -> Result<Vec<Value>, String> {
+            panic!("searched {q}")
+        }
+        fn lookup(&self, ids: &[&str]) -> Result<Vec<Value>, String> {
+            panic!("looked up {ids:?}")
+        }
     }
 
     fn call(args: Value) -> String {
@@ -218,10 +286,24 @@ mod tests {
             assert!(description.contains(rule), "{rule}: {description}");
         }
         let schema = &tools[0]["inputSchema"];
-        let modes = json!(["pack", "cube", "copies"]);
+        let modes = json!(["pack", "cube", "copies", "allocate"]);
         assert_eq!(schema["properties"]["mode"]["enum"], modes);
         assert_eq!(schema["properties"]["deck_ids"]["items"]["type"], "integer");
         assert_eq!(schema["properties"]["group"]["type"], "string");
+        for (flag, kind) in [
+            ("plan", "object"),
+            ("verbose", "boolean"),
+            ("fill", "boolean"),
+        ] {
+            assert_eq!(schema["properties"][flag]["type"], kind, "{flag}");
+        }
+        for named in ["plan", "fill"] {
+            let text = schema["properties"][named]["description"].as_str().unwrap();
+            assert!(
+                text.contains("12 spells") && text.contains("printing id"),
+                "{text}"
+            );
+        }
         assert_eq!(schema["additionalProperties"], json!(false));
     }
 
@@ -253,10 +335,24 @@ mod tests {
     fn arguments_that_do_not_name_decks_are_tool_errors() {
         let neither = "name the decks by deck_ids or by group, not both or neither";
         let integers = "deck_ids must be an array of integers";
-        let modes = "mode must be `pack`, `cube` or `copies`";
+        let modes = "mode must be `pack`, `cube`, `copies` or `allocate`";
+        let unplanned = "allocate needs a group and/or a plan";
         for (args, why) in [
             (json!({"deck_ids": [1]}), modes),
-            (json!({"mode": "allocate", "group": "g"}), modes),
+            (json!({"mode": "reserve", "group": "g"}), modes),
+            (json!({"mode": "allocate"}), unplanned),
+            (
+                json!({"mode": "allocate", "deck_ids": [1]}),
+                "allocate takes group and/or plan, not deck_ids",
+            ),
+            (
+                json!({"mode": "allocate", "group": 3}),
+                "group must be a string",
+            ),
+            (
+                json!({"mode": "allocate", "group": "g", "fill": "yes"}),
+                "fill must be a boolean",
+            ),
             (json!({"mode": "pack"}), neither),
             (
                 json!({"mode": "pack", "deck_ids": [1], "group": "g"}),
@@ -277,6 +373,68 @@ mod tests {
                 "{args}"
             );
         }
+    }
+
+    #[test]
+    fn allocate_answers_with_the_contested_printing_and_refuses_deck_ids() {
+        use crate::recorded::{GIFT, PLAN_QUERY, Shelf};
+        let pack = |name: &str| json!({"name": name, "queries": [PLAN_QUERY], "picks": [GIFT]});
+        let plan = json!({"packs": [pack("Alpha"), pack("Beta")]});
+        let asked = call(json!({"mode": "allocate", "plan": plan}));
+        let refused = call(json!({"mode": "allocate", "deck_ids": [1]}));
+        let r = replies_with(&format!("{asked}\n{refused}\n"), &|| {
+            Ok(Box::new(Shelf::stocked(crate::recorded::pool())))
+        });
+        let text = r[0]["result"]["content"][0]["text"].as_str().unwrap();
+        // A contested printing fails the plan; it is a result, not a tool error.
+        assert_eq!(r[0]["result"]["isError"], json!(false), "{text}");
+        let contested = format!("FAIL allocation: Alchemist's Gift ({GIFT}): 1 unassigned copy");
+        assert!(text.lines().any(|l| l.starts_with(&contested)), "{text}");
+        assert!(
+            text.lines().any(|l| l.starts_with("Alpha: 1 of 12 picks,")),
+            "{text}"
+        );
+        assert_eq!(r[1]["result"]["isError"], json!(true), "{}", r[1]);
+    }
+
+    /// The text of one successful `allocate` call over the recorded shelf, with deck 35 saved.
+    fn allocated(mut args: Value) -> String {
+        args["mode"] = json!("allocate");
+        let r = replies_with(&call(args), &|| {
+            let mut shelf = crate::recorded::Shelf::stocked(crate::recorded::pool());
+            shelf.group = vec![crate::prod::deck(35)];
+            Ok(Box::new(shelf))
+        });
+        assert_eq!(r[0]["result"]["isError"], json!(false), "{}", r[0]);
+        let text = r[0]["result"]["content"][0]["text"].as_str().unwrap();
+        text.to_string()
+    }
+
+    #[test]
+    fn allocate_reads_the_group_and_each_flag() {
+        use crate::recorded::{GIX, GROUP, PLAN_QUERY};
+        let saved = "Clerics v4 (Jumpstart): 12 of 12 picks,";
+        assert!(allocated(json!({"group": GROUP})).contains(saved));
+
+        let pack = |name: &str| json!({"name": name, "queries": [PLAN_QUERY], "picks": [GIX]});
+        let plan = json!({"packs": [pack("Alpha"), pack("Beta")]});
+        let plain = allocated(json!({"plan": plan}));
+        assert!(
+            !plain.contains("shared ") && !plain.contains("filled"),
+            "{plain}"
+        );
+        let verbose = allocated(json!({"plan": plan, "verbose": true}));
+        assert!(
+            verbose.contains(&format!("shared {GIX}: Alpha, Beta")),
+            "{verbose}"
+        );
+        assert!(!verbose.contains("filled"), "{verbose}");
+        let filled = allocated(json!({"plan": plan, "fill": true}));
+        assert!(
+            filled.contains("Alpha: 1 of 12 picks, 11 filled,"),
+            "{filled}"
+        );
+        assert!(!filled.contains("shared "), "{filled}");
     }
 
     #[test]

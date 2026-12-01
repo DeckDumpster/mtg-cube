@@ -2,12 +2,13 @@
 //! [`Source`] is where they come from.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value, json};
 
 use crate::digest::{count, verify_digest};
 use crate::mcp_client::McpClient;
-use crate::pack::check_pack_value;
+use crate::pack::{COLOURS, check_pack_value, identity};
 
 pub trait Source {
     /// Ids of the decks in `group`, in id order.
@@ -17,6 +18,10 @@ pub trait Source {
     fn deck(&self, id: i64) -> Result<Value, String>;
     /// The owned copies of a printing, in every finish and condition.
     fn owned(&self, printing: &Printing) -> Result<u64, String>;
+    /// Every row of `search_cards` for `q`, all pages.
+    fn search(&self, q: &str) -> Result<Vec<Value>, String>;
+    /// `get_cards`' card for each of these printing ids that is one, owned or not.
+    fn lookup(&self, ids: &[&str]) -> Result<Vec<Value>, String>;
 }
 
 /// A printing as an owned-count lookup names it.
@@ -35,41 +40,42 @@ pub fn group_decks(src: &dyn Source, group: &str) -> Result<Vec<i64>, String> {
     Ok(ids)
 }
 
-/// The `search_cards` query that finds the owned copies of a printing. deckdumpster's `cn:`
-/// compares numbers and matches no card for any other collector number (`DDE-7`), so such a
-/// printing is searched for in its whole set.
-fn owned_query(printing: &Printing) -> String {
-    let (set, number) = (printing.set_code, printing.collector_number);
+/// The `search_cards` query for the copies of a printing that match `scope`. deckdumpster's
+/// `cn:` compares numbers and matches no card for any other collector number (`DDE-7`), so such
+/// a printing is searched for in its whole set.
+fn printing_query(set: &str, number: &str, scope: &str) -> String {
     if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
-        format!("s:{set} cn:{number} status:owned")
+        format!("s:{set} cn:{number} {scope}")
     } else {
-        format!("s:{set} status:owned")
+        format!("s:{set} {scope}")
     }
 }
 
-/// The owned copies of `printing`: `qty` summed over its rows on every page of `search`, which
-/// answers one `search_cards` call. A page that cannot be read is an error, never a count.
-pub fn owned_copies(
-    printing: &Printing,
+/// One `search_cards` row's printing id and copies.
+fn row_copies(row: &Value) -> Result<(&str, u64), String> {
+    let id = row["printing_id"]
+        .as_str()
+        .ok_or("search_cards returned a row with no printing_id")?;
+    let qty = count(&row["qty"]).ok_or("search_cards returned a row with no qty")?;
+    Ok((id, qty))
+}
+
+/// The rows of every page of `search`, which answers one `search_cards` call. A page that
+/// cannot be read is an error, never a short result.
+fn all_rows(
+    q: &str,
     mut search: impl FnMut(Value) -> Result<Value, String>,
-) -> Result<u64, String> {
-    let mut args = json!({"q": owned_query(printing)});
-    let mut owned = 0;
+) -> Result<Vec<Value>, String> {
+    let mut args = json!({"q": q});
+    let mut found = Vec::new();
     loop {
-        let page = search(args.clone())?;
-        let rows = page["results"]
-            .as_array()
-            .ok_or("search_cards returned no list of results")?;
-        for row in rows {
-            let id = row["printing_id"]
-                .as_str()
-                .ok_or("search_cards returned a row with no printing_id")?;
-            if id == printing.id {
-                owned += count(&row["qty"]).ok_or("search_cards returned a row with no qty")?;
-            }
+        let mut page = search(args.clone())?;
+        match page["results"].take() {
+            Value::Array(rows) => found.extend(rows),
+            _ => return Err("search_cards returned no list of results".to_string()),
         }
         match page.get("next_cursor") {
-            Some(Value::Null) => return Ok(owned),
+            Some(Value::Null) => return Ok(found),
             Some(next @ Value::String(_)) if *next != args["cursor"] => {
                 args["cursor"] = next.clone();
             }
@@ -79,6 +85,294 @@ pub fn owned_copies(
             _ => return Err("search_cards returned no next_cursor".to_string()),
         }
     }
+}
+
+/// The owned copies of `printing`: `qty` summed over its rows on every page of `search`.
+pub fn owned_copies(
+    printing: &Printing,
+    search: impl FnMut(Value) -> Result<Value, String>,
+) -> Result<u64, String> {
+    let (set, number) = (printing.set_code, printing.collector_number);
+    let query = printing_query(set, number, "status:owned");
+    let mut owned = 0;
+    for row in all_rows(&query, search)? {
+        let (id, qty) = row_copies(&row)?;
+        if id == printing.id {
+            owned += qty;
+        }
+    }
+    Ok(owned)
+}
+
+/// The most card ids `get_cards` takes in one call.
+const CARD_BATCH: usize = 500;
+
+/// What limits a search to the copies no deck or binder holds.
+const UNASSIGNED: &str = "is:unassigned";
+
+/// Whether a card or `search_cards` row is a land, which no allocation pick may be: any face,
+/// where the `pack` rules read only the front one.
+pub(crate) fn is_land(card: &Value) -> bool {
+    card["type_line"]
+        .as_str()
+        .is_some_and(|t| t.contains("Land"))
+}
+
+/// What the searches of one allocation have found.
+#[derive(Default)]
+struct Found {
+    /// The first row each printing was found in.
+    rows: BTreeMap<String, Value>,
+    /// The unassigned copies of each printing: the largest sum of `qty` over its rows in any one
+    /// search, so finish and condition rows add up and a narrower search never undercounts.
+    unassigned: BTreeMap<String, u64>,
+}
+
+impl Found {
+    /// Runs one search for unassigned copies: the printings it found.
+    fn search(&mut self, src: &dyn Source, q: &str) -> Result<Vec<String>, String> {
+        let mut sums: BTreeMap<String, u64> = BTreeMap::new();
+        for row in src.search(q)? {
+            let (id, qty) = row_copies(&row)?;
+            *sums.entry(id.to_string()).or_default() += qty;
+            self.rows.entry(id.to_string()).or_insert(row);
+        }
+        for (id, n) in &sums {
+            let most = self.unassigned.entry(id.clone()).or_default();
+            *most = (*most).max(*n);
+        }
+        Ok(sums.into_keys().collect())
+    }
+}
+
+/// One pack of an allocation before its picks have all been found.
+#[derive(Default)]
+struct Draft {
+    name: String,
+    saved: bool,
+    /// The spells of a saved deck, which hold their copies already.
+    held: BTreeSet<String>,
+    /// The held printings the deck has more than one copy of, with how many.
+    doubled: BTreeMap<String, u64>,
+    /// The saved deck's card of each held printing.
+    cards: BTreeMap<String, Value>,
+    picks: BTreeSet<String>,
+    /// The printings the pack's own searches found.
+    pool: BTreeSet<String>,
+}
+
+impl Draft {
+    /// The picks that need an unassigned copy.
+    fn planned(&self) -> impl Iterator<Item = &String> {
+        self.picks.difference(&self.held)
+    }
+}
+
+/// A saved deck as a pack: its spells are its picks and are held, and its pool is every
+/// unassigned spell within their colours.
+fn deck_pack(src: &dyn Source, id: i64, found: &mut Found) -> Result<Draft, String> {
+    let doc = src.deck(id)?;
+    let name = doc["deck"]["name"]
+        .as_str()
+        .map_or_else(|| format!("deck {id}"), str::to_string);
+    let mut draft = Draft {
+        name,
+        saved: true,
+        ..Draft::default()
+    };
+    let lines = doc["lines"]
+        .as_array()
+        .ok_or_else(|| format!("deck {id}: lines is not a list"))?;
+    let mut colours = BTreeSet::new();
+    let mut copies: BTreeMap<&str, u64> = BTreeMap::new();
+    for line in lines {
+        let printing = line["printing_id"]
+            .as_str()
+            .ok_or_else(|| format!("deck {id}: a line has no printing_id"))?;
+        let card = &doc["cards"][printing];
+        if !card["type_line"].is_string() {
+            return Err(format!(
+                "deck {id}: printing {printing} has no card with a type_line"
+            ));
+        }
+        if is_land(card) {
+            continue;
+        }
+        let found_in = identity(card["color_identity"].as_str())
+            .map_err(|e| format!("deck {id}: printing {printing}: color_identity: {e}"))?;
+        colours.extend(found_in);
+        // One printing can be several lines, one per finish and zone.
+        *copies.entry(printing).or_default() +=
+            count(&line["qty"]).ok_or_else(|| format!("deck {id}: line {printing} has no qty"))?;
+        let mut card = card.clone();
+        card["printing_id"] = json!(printing);
+        draft.cards.insert(printing.to_string(), card);
+        draft.held.insert(printing.to_string());
+    }
+    draft.picks = draft.held.clone();
+    draft.doubled = copies
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(printing, n)| (printing.to_string(), n))
+        .collect();
+    // In the order a query names them.
+    let colours: String = COLOURS
+        .iter()
+        .filter(|(c, _)| colours.contains(c))
+        .map(|(c, _)| c.to_ascii_lowercase())
+        .collect();
+    if colours.is_empty() {
+        return Err(format!(
+            "deck {id} ({}) has no coloured spell, so it has no pool to allocate from",
+            draft.name
+        ));
+    }
+    let query = format!("{UNASSIGNED} -t:land id<={colours}");
+    draft.pool.extend(found.search(src, &query)?);
+    Ok(draft)
+}
+
+/// The strings of a plan pack's `key`, which may be left out.
+fn strings<'a>(pack: &'a Value, key: &str) -> Result<Vec<&'a str>, String> {
+    match &pack[key] {
+        Value::Null => Ok(Vec::new()),
+        list => list
+            .as_array()
+            .and_then(|list| list.iter().map(Value::as_str).collect())
+            .ok_or_else(|| format!("a plan pack's `{key}` must be an array of strings")),
+    }
+}
+
+/// The `n`th pack of a plan, from 1.
+fn plan_pack(src: &dyn Source, n: usize, pack: &Value, found: &mut Found) -> Result<Draft, String> {
+    let fields = pack.as_object().ok_or("a plan pack must be an object")?;
+    // A misspelt field would leave its picks out and pass the plan without them.
+    let known = ["name", "queries", "deck", "picks"];
+    if let Some(field) = fields.keys().find(|k| !known.contains(&k.as_str())) {
+        return Err(format!(
+            "a plan pack has no field `{field}`; it takes name, queries, deck and picks"
+        ));
+    }
+    let mut draft = match &pack["deck"] {
+        Value::Null => Draft {
+            name: format!("Pack {n}"),
+            ..Draft::default()
+        },
+        deck => {
+            let id = deck.as_i64().ok_or("a plan pack's `deck` is a deck id")?;
+            deck_pack(src, id, found)?
+        }
+    };
+    match &pack["name"] {
+        Value::Null => {}
+        name => {
+            let name = name.as_str().ok_or("a plan pack's `name` is a string")?;
+            draft.name = name.to_string();
+        }
+    }
+    for query in strings(pack, "queries")? {
+        // Parenthesized, so that an `or` in the query is limited to unassigned copies too.
+        let query = format!("({query}) {UNASSIGNED}");
+        draft.pool.extend(found.search(src, &query)?);
+    }
+    let picks = strings(pack, "picks")?;
+    draft.picks.extend(picks.into_iter().map(str::to_string));
+    Ok(draft)
+}
+
+/// Finds the card of each pick no search returned, from its saved deck or looked up by
+/// printing id, so a land is refused whether or not a query fetched it; and searches for the
+/// unassigned copies of each spell a pack plans to take, since a pack's own query may be too
+/// narrow to count them all. Returns the cards found.
+fn find_picks(
+    src: &dyn Source,
+    drafts: &[Draft],
+    found: &mut Found,
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut cards: BTreeMap<String, Value> = BTreeMap::new();
+    for draft in drafts {
+        cards.extend(draft.cards.clone());
+    }
+    let unknown: BTreeSet<&str> = drafts
+        .iter()
+        .flat_map(|d| &d.picks)
+        .filter(|id| !found.rows.contains_key(*id) && !cards.contains_key(*id))
+        .map(String::as_str)
+        .collect();
+    let unknown: Vec<&str> = unknown.into_iter().collect();
+    for batch in unknown.chunks(CARD_BATCH) {
+        for card in src.lookup(batch)? {
+            let id = card["printing_id"]
+                .as_str()
+                .ok_or("get_cards returned a card with no printing_id")?;
+            cards.insert(id.to_string(), card.clone());
+        }
+    }
+    let planned: BTreeSet<&String> = drafts.iter().flat_map(Draft::planned).collect();
+    let mut queries = BTreeSet::new();
+    for id in planned {
+        let card = found.rows.get(id).or_else(|| cards.get(id));
+        let Some(card) = card.filter(|c| !is_land(c)) else {
+            continue;
+        };
+        let (Some(set), Some(number)) =
+            (card["set_code"].as_str(), card["collector_number"].as_str())
+        else {
+            return Err(format!(
+                "printing {id} has no set_code and collector_number to count its copies by"
+            ));
+        };
+        queries.insert(printing_query(set, number, UNASSIGNED));
+    }
+    for query in queries {
+        found.search(src, &query)?;
+    }
+    Ok(cards)
+}
+
+/// The allocation document for a group of saved packs, a plan, or both: `unassigned`, the
+/// unassigned copies of each printing found, and one entry per pack with its picks, the
+/// printings a saved deck holds, and as `eligible` the rows of its pool and picks. A pick that
+/// is no card has no row.
+pub fn allocation(
+    src: &dyn Source,
+    group: Option<&str>,
+    plan: Option<&Value>,
+) -> Result<Value, String> {
+    let mut found = Found::default();
+    let mut drafts = Vec::new();
+    if let Some(group) = group {
+        for id in group_decks(src, group)? {
+            drafts.push(deck_pack(src, id, &mut found)?);
+        }
+    }
+    if let Some(plan) = plan {
+        let packs = plan["packs"]
+            .as_array()
+            .ok_or("a plan's `packs` must be an array")?;
+        for (n, pack) in packs.iter().enumerate() {
+            drafts.push(plan_pack(src, n + 1, pack, &mut found)?);
+        }
+    }
+    if drafts.is_empty() {
+        return Err("nothing to allocate: give a group, or a plan with packs".to_string());
+    }
+    let cards = find_picks(src, &drafts, &mut found)?;
+    let packs: Vec<Value> = drafts
+        .iter()
+        .map(|d| {
+            let eligible: Vec<&Value> = d
+                .pool
+                .union(&d.picks)
+                .filter_map(|id| found.rows.get(id).or_else(|| cards.get(id)))
+                .collect();
+            json!({
+                "name": d.name, "saved": d.saved, "held": d.held, "doubled": d.doubled,
+                "picks": d.picks, "eligible": eligible,
+            })
+        })
+        .collect();
+    Ok(json!({"unassigned": found.unassigned, "packs": packs}))
 }
 
 /// deckdumpster over its `/mcp`.
@@ -123,6 +417,18 @@ impl Source for Site {
 
     fn owned(&self, printing: &Printing) -> Result<u64, String> {
         owned_copies(printing, |args| self.call("search_cards", args))
+    }
+
+    fn search(&self, q: &str) -> Result<Vec<Value>, String> {
+        all_rows(q, |args| self.call("search_cards", args))
+    }
+
+    fn lookup(&self, ids: &[&str]) -> Result<Vec<Value>, String> {
+        let mut reply = self.call("get_cards", json!({"ids": ids}))?;
+        match reply["cards"].take() {
+            Value::Object(cards) => Ok(cards.into_iter().map(|(_, card)| card).collect()),
+            _ => Err("get_cards returned no cards".to_string()),
+        }
     }
 }
 
@@ -455,6 +761,132 @@ mod tests {
         });
         let got = check_cube(&server, json!({"mode": "copies", "group": "Verified MBJS"}));
         assert_eq!(got, ("ok".to_string(), false));
+    }
+
+    #[test]
+    fn a_land_pick_is_refused_though_no_query_fetched_it() {
+        use crate::recorded::{MOOR, Shelf};
+        let shelf = Shelf::stocked(Vec::new());
+        let plan = json!({"packs": [{"picks": [MOOR]}]});
+        let doc = allocation(&shelf, None, Some(&plan)).unwrap();
+        let err = crate::allocate::allocate_value(&doc, false).err().unwrap();
+        assert_eq!(
+            err,
+            format!(
+                "allocate: Pack 1 picks {MOOR}, a land; picks are the 12 spells only, never lands"
+            )
+        );
+        assert_eq!(shelf.asked.take(), [format!("lookup {MOOR}")]);
+    }
+
+    #[test]
+    fn a_saved_pool_is_searched_within_its_spells_colours() {
+        use crate::recorded::{GROUP, Shelf};
+        let mut deck = prod::deck(35);
+        let spell = deck["lines"][0]["printing_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        deck["cards"][&spell]["color_identity"] = json!("[\"G\", \"W\"]");
+        let mut shelf = Shelf::stocked(Vec::new());
+        shelf.group = vec![deck];
+        let query = "is:unassigned -t:land id<=wbg";
+        shelf.queries.insert(query.to_string(), Vec::new());
+        allocation(&shelf, Some(GROUP), None).unwrap();
+        assert_eq!(shelf.asked.take(), [query]);
+    }
+
+    /// A "Sorcery // Land" card is a spell to `pack`; `allocate` refuses a land on any face,
+    /// so it is no pick of a saved deck either.
+    #[test]
+    fn a_saved_deck_line_with_a_land_face_is_not_a_pick() {
+        use crate::recorded::{GROUP, Shelf};
+        let mut deck = prod::deck(35);
+        let spell = deck["lines"][0]["printing_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        deck["cards"][&spell]["type_line"] = json!("Sorcery // Land");
+        let mut shelf = Shelf::stocked(Vec::new());
+        shelf.group = vec![deck];
+        let doc = allocation(&shelf, Some(GROUP), None).unwrap();
+        assert_eq!(doc["packs"][0]["picks"].as_array().unwrap().len(), 11);
+    }
+
+    #[test]
+    fn a_saved_deck_with_no_coloured_spell_is_refused_by_name() {
+        use crate::recorded::{GROUP, Shelf};
+        let mut deck = prod::deck(35);
+        for (_, card) in deck["cards"].as_object_mut().unwrap() {
+            card["color_identity"] = Value::Null;
+        }
+        let mut shelf = Shelf::stocked(Vec::new());
+        shelf.group = vec![deck];
+        let err = allocation(&shelf, Some(GROUP), None).unwrap_err();
+        assert!(
+            err.starts_with("deck 35 (Clerics v4 (Jumpstart)) has no coloured spell"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn nothing_to_allocate_is_an_error_and_not_a_pass() {
+        use crate::recorded::Shelf;
+        let shelf = Shelf::stocked(Vec::new());
+        assert_eq!(
+            allocation(&shelf, Some("No Such Group"), None).unwrap_err(),
+            "no decks in group 'No Such Group'"
+        );
+        let empty = json!({"packs": []});
+        let err = allocation(&shelf, None, Some(&empty)).unwrap_err();
+        assert!(err.starts_with("nothing to allocate"), "{err}");
+    }
+
+    #[test]
+    fn a_misread_plan_is_refused() {
+        use crate::recorded::Shelf;
+        let shelf = Shelf::stocked(Vec::new());
+        for (pack, why) in [
+            (json!({"pick": ["a"]}), "no field `pick`"),
+            (json!({"picks": "a"}), "`picks` must be an array of strings"),
+            (
+                json!({"queries": [1]}),
+                "`queries` must be an array of strings",
+            ),
+            (json!({"deck": "35"}), "`deck` is a deck id"),
+            (json!({"name": 3}), "`name` is a string"),
+            (json!("Alpha"), "must be an object"),
+        ] {
+            let plan = json!({"packs": [pack]});
+            let err = allocation(&shelf, None, Some(&plan)).unwrap_err();
+            assert!(err.contains(why), "{plan}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_live_search_reads_every_page_and_lookup_reads_get_cards() {
+        let server = Server::start(Behaviour {
+            searches: two_pages(),
+            cards: Some(json!({"cards": crate::recorded::lands(), "missing": ["gone"]})),
+            ..Behaviour::default()
+        });
+        let site = Site::new(&server.base, TOKEN.to_string());
+        let rows = site.search("s:j25 is:unassigned").unwrap();
+        let pages = two_pages();
+        let want: usize = pages
+            .iter()
+            .map(|p| p["results"].as_array().unwrap().len())
+            .sum();
+        assert_eq!(rows.len(), want);
+        let cards = site.lookup(&[crate::recorded::MOOR, "gone"]).unwrap();
+        assert_eq!(cards.len(), crate::recorded::lands().len());
+        let asked = server.requests();
+        let last = &asked.last().unwrap().body["params"];
+        assert_eq!(last["name"], "get_cards");
+        assert_eq!(
+            last["arguments"],
+            json!({"ids": [crate::recorded::MOOR, "gone"]})
+        );
     }
 
     #[test]

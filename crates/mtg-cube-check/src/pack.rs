@@ -7,10 +7,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::digest::{DIGEST_CARD_FIELDS, count, verify_digest};
-use crate::{Failure, Kind};
+use crate::{CREATURES, Failure, HIGH_MV, Kind, MAX_HIGH_MV, PACK_SPELLS, TWO_AND_THREE};
+
+/// The lands of a jumpstart pack.
+const PACK_LANDS: u64 = 8;
 
 /// Each colour's letter and the basic land type that produces it.
-const COLOURS: [(char, &str); 5] = [
+pub(crate) const COLOURS: [(char, &str); 5] = [
     ('W', "Plains"),
     ('U', "Island"),
     ('B', "Swamp"),
@@ -38,6 +41,24 @@ pub(crate) fn is_basic(type_line: &str) -> bool {
 /// Whether the rules count a card of this `min_rarity` as rare or mythic.
 pub(crate) fn is_high_rarity(min_rarity: &str) -> bool {
     matches!(min_rarity, "rare" | "mythic")
+}
+
+/// The colours of a `color_identity` as served: a string of JSON, `["B"]`, or nothing.
+pub(crate) fn identity(served: Option<&str>) -> Result<Vec<char>, String> {
+    let letters: Vec<String> = match served {
+        None => Vec::new(),
+        Some(served) => serde_json::from_str(served).map_err(|e| e.to_string())?,
+    };
+    letters
+        .iter()
+        .map(|s| {
+            COLOURS
+                .iter()
+                .map(|(c, _)| *c)
+                .find(|c| s.chars().eq(std::iter::once(*c)))
+                .ok_or_else(|| format!("unknown colour '{s}'"))
+        })
+        .collect()
 }
 
 struct Line {
@@ -167,21 +188,8 @@ fn parse_line(line: &Value, cards: &Value) -> Result<Line, String> {
         .to_string();
     let card: Card =
         serde_json::from_value(Value::Object(covered)).map_err(|e| format!("card '{who}': {e}"))?;
-    let identity: Vec<String> = match &card.color_identity {
-        None => Vec::new(),
-        Some(served) => serde_json::from_str(served)
-            .map_err(|e| format!("card '{who}': color_identity: {e}"))?,
-    };
-    let identity = identity
-        .iter()
-        .map(|s| {
-            COLOURS
-                .iter()
-                .map(|(c, _)| *c)
-                .find(|c| s.chars().eq(std::iter::once(*c)))
-                .ok_or_else(|| format!("card '{who}': color_identity: unknown colour '{s}'"))
-        })
-        .collect::<Result<_, _>>()?;
+    let identity = identity(card.color_identity.as_deref())
+        .map_err(|e| format!("card '{who}': color_identity: {e}"))?;
     let line = Line {
         qty,
         reserved: count(&line["reserved"]).unwrap_or(0),
@@ -206,11 +214,17 @@ fn broken(rule: &'static str, problems: Vec<String>) -> Option<Failure> {
 fn shape(pack: &Pack) -> Option<Failure> {
     let (spells, lands) = (copies(pack.spells()), copies(pack.lands()));
     let total = spells + lands;
-    let wrong = (total, spells, lands) != (20, 12, 8);
+    let size = PACK_SPELLS + PACK_LANDS;
+    let wrong = (total, spells, lands) != (size, PACK_SPELLS, PACK_LANDS);
     broken(
         "shape",
         wrong
-            .then(|| format!("{total} cards, {spells} spells, {lands} lands (want 20, 12 and 8)"))
+            .then(|| {
+                format!(
+                    "{total} cards, {spells} spells, {lands} lands \
+                     (want {size}, {PACK_SPELLS} and {PACK_LANDS})"
+                )
+            })
             .into_iter()
             .collect(),
     )
@@ -299,11 +313,14 @@ fn creatures(pack: &Pack) -> Option<Failure> {
         pack.spells()
             .filter(|l| l.front_type().contains("Creature")),
     );
-    let wrong = !(5..=9).contains(&n);
+    let wrong = !CREATURES.contains(&n);
     broken(
         "creatures",
         wrong
-            .then(|| format!("{n} creature spells (want 5-9)"))
+            .then(|| {
+                let (least, most) = (CREATURES.start(), CREATURES.end());
+                format!("{n} creature spells (want {least}-{most})")
+            })
             .into_iter()
             .collect(),
     )
@@ -314,18 +331,21 @@ fn curve(pack: &Pack) -> Option<Failure> {
     let zero = at(|mv| mv == 0.0);
     let two = at(|mv| mv == 2.0);
     let three = at(|mv| mv == 3.0);
-    let high = at(|mv| mv >= 5.0);
+    let high = at(|mv| mv >= HIGH_MV);
     let mut problems = Vec::new();
     if zero > 0 {
         problems.push(format!("{zero} at MV 0 (want none)"));
     }
-    if two == 0 || three == 0 || !(4..=10).contains(&(two + three)) {
+    if two == 0 || three == 0 || !TWO_AND_THREE.contains(&(two + three)) {
+        let (least, most) = (TWO_AND_THREE.start(), TWO_AND_THREE.end());
         problems.push(format!(
-            "{two} at MV 2 and {three} at MV 3 (want each at least 1, 4-10 together)"
+            "{two} at MV 2 and {three} at MV 3 (want each at least 1, {least}-{most} together)"
         ));
     }
-    if high > 4 {
-        problems.push(format!("{high} at MV 5 or more (want at most 4)"));
+    if high > MAX_HIGH_MV {
+        problems.push(format!(
+            "{high} at MV {HIGH_MV} or more (want at most {MAX_HIGH_MV})"
+        ));
     }
     broken("curve", problems)
 }
