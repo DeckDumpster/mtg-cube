@@ -13,6 +13,7 @@ when the decks cannot be fetched or judged. Both use the deckdumpster sign-in Cl
 | `{mode: "pack", group: NAME}` | `pack --group NAME` | every deck of the group, each as one pack |
 | `{mode: "cube", group: NAME}` | `cube --group NAME` | the group as a cube |
 | `{mode: "copies", group: NAME}` | `copies --group NAME` | `cube-copies` alone, for a partial or test group |
+| `{mode: "allocate", group?: NAME, plan?: PLAN}` | `allocate --group NAME \| --plan FILE` | the unassigned copies planned across saved and planned packs |
 
 `pack FILE` (or `pack` with the document on stdin) checks one saved `get_deck` result.
 
@@ -23,6 +24,16 @@ when the decks cannot be fetched or judged. Both use the deckdumpster sign-in Cl
   one pack.
 - `cube-overlap`: an `overlap` line for each pair of packs sharing three or more nonbasic cards.
   It is a report, never a failure.
+
+`allocate` plans packs before they are saved. A `PLAN` is
+`{"packs": [{"name": NAME, "queries": […], "deck": ID, "picks": […]}]}`, every field optional:
+`queries` are searches, run over unassigned copies, that give the pack its pool; `deck` loads a
+saved deck as the pack; `picks` are the printing ids of at most 12 spells. The saved decks of
+`group` and `deck` hold their spells. It prints one line per pack and a `FAIL allocation:` line
+for each printing wanted by more packs than it has unassigned copies, each pick set that cannot
+meet the 12-spell shape (the creature and curve rules of `pack`, one printing per card; not
+rarity) and each pack whose open slots cannot be filled. `verbose` (`--verbose`) adds `reserve`
+and `shared` lines; `fill` (`--fill`) chooses cards for the open slots.
 
 ## Releasing
 

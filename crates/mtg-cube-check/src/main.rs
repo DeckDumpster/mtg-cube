@@ -1,10 +1,12 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::process::ExitCode;
 
+use mtg_cube_check::allocate;
 use mtg_cube_check::cube::{self, Mode};
 use mtg_cube_check::fetch::{self, Decks, Source};
 use mtg_cube_check::site::{self, SITE};
+use serde_json::Value;
 
 const NOT_UTF8: &str = "--group takes a group name in UTF-8";
 const USAGE: &str = "usage: mtg-cube-check <command>";
@@ -16,6 +18,8 @@ const HELP: &str =
                      cube-singleton and the cube-overlap report
   copies --group NAME
                      run cube-copies alone over a deck group
+  allocate --group NAME | --plan FILE [--verbose] [--fill]
+                     plan unassigned copies across saved and planned packs
   mcp                serve MCP over stdio";
 
 fn main() -> ExitCode {
@@ -38,6 +42,7 @@ fn main() -> ExitCode {
             Some(name) => pack_fetched(Decks::Group(name.to_string())),
             None => report(2, NOT_UTF8),
         },
+        [command, options @ ..] if command == "allocate" => allocate(options),
         [command, flag, name] if flag == "--group" => {
             match command.to_str().and_then(Mode::from_name) {
                 Some(mode) => group(mode, name),
@@ -92,6 +97,47 @@ fn group(mode: Mode, name: &OsStr) -> ExitCode {
             let (code, text) = cube::check_group(src.as_ref(), mode, name);
             report(code, &text)
         }
+        Err(e) => report(2, &e),
+    }
+}
+
+fn allocate(options: &[OsString]) -> ExitCode {
+    let (mut group, mut plan, mut verbose, mut fill) = (None, None, false, false);
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        match option.to_str() {
+            Some("--verbose") => verbose = true,
+            Some("--fill") => fill = true,
+            Some("--group") if group.is_none() => match options.next().map(|n| n.to_str()) {
+                Some(Some(name)) => group = Some(name),
+                Some(None) => return report(2, NOT_UTF8),
+                None => return usage(),
+            },
+            Some("--plan") if plan.is_none() => match options.next() {
+                Some(path) => plan = Some(std::path::Path::new(path)),
+                None => return usage(),
+            },
+            _ => return usage(),
+        }
+    }
+    if group.is_none() && plan.is_none() {
+        return usage();
+    }
+    let plan = plan.map(|path| {
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))
+            .and_then(|t| {
+                serde_json::from_str::<Value>(&t)
+                    .map_err(|e| format!("{} is not JSON: {e}", path.display()))
+            })
+    });
+    let result = plan.transpose().and_then(|plan| {
+        let doc = fetch::allocation(open()?.as_ref(), group, plan.as_ref())?;
+        let plan = allocate::allocate_value(&doc, fill)?;
+        Ok(allocate::render(&plan, verbose))
+    });
+    match result {
+        Ok((code, text)) => report(code, &text),
         Err(e) => report(2, &e),
     }
 }

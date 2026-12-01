@@ -39,6 +39,8 @@ pub struct Behaviour {
     /// The pages `search_cards` answers with: the first to a call with no cursor, then the one
     /// after the page whose `next_cursor` the call sends.
     pub searches: Vec<Value>,
+    /// What `get_cards` answers.
+    pub cards: Option<Value>,
     /// The one group `list_decks` knows, and its deck ids in the order served.
     pub group: (String, Vec<i64>),
 }
@@ -221,6 +223,7 @@ fn call(params: &Value, behaviour: &Behaviour) -> Value {
             };
             Some(json!({"decks": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}))
         }
+        Some("get_cards") => behaviour.cards.clone(),
         Some("search_cards") => match &args["cursor"] {
             Value::Null => behaviour.searches.first().cloned(),
             cursor => behaviour
