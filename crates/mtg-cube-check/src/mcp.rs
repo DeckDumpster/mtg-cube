@@ -21,14 +21,14 @@ fn allocate_description() -> String {
     let (least, most) = (CREATURES.start(), CREATURES.end());
     let (low, high) = (TWO_AND_THREE.start(), TWO_AND_THREE.end());
     format!(
-        "Mode `allocate` plans unassigned copies across packs before any is saved: give `group` \
-         (saved packs, which hold their printings) and/or `plan`, not `deck_ids`. It answers one \
+        "Mode `allocate` plans owned, unassigned copies across packs before any is saved: give \
+         `group` (saved packs, which hold their printings) and/or `plan`, not `deck_ids`. It answers one \
          line per pack (its picks of {PACK_SPELLS} spells, its eligible pool, whether the \
          {PACK_SPELLS}-spell shape can be met: {least}-{most} creatures, no MV 0, MV 2 and 3 \
          each at least 1 and {low}-{high} together, at most {MAX_HIGH_MV} at MV {HIGH_MV} or \
          more, one printing per card; rarity is left to `pack`) and a `FAIL allocation: ` line \
-         for each printing wanted by more packs than it has unassigned copies. `verbose` adds \
-         the `reserve` and `shared` lines; `fill` chooses cards for each pack's open slots to \
+         for each printing wanted by more packs than it has owned, unassigned copies. `verbose` \
+         adds the `reserve` and `shared` lines; `fill` chooses cards for each pack's open slots to \
          prove they can be filled."
     )
 }
@@ -56,8 +56,8 @@ fn tool() -> Value {
     let properties = &mut tool["inputSchema"]["properties"];
     properties["plan"]["description"] = json!(format!(
         "allocate only: {{\"packs\": [{{\"name\", \"queries\"?, \"deck\"?, \"picks\"?}}]}}. \
-         `queries` are search_cards queries the checker runs over unassigned copies to give the \
-         pack its pool; `deck` loads a saved deck id as the pack; `picks` are printing ids, at \
+         `queries` are search_cards queries the checker runs over owned, unassigned copies to give \
+         the pack its pool; `deck` loads a saved deck id as the pack; `picks` are printing ids, at \
          most {PACK_SPELLS} spells to a pack, never lands."
     ));
     properties["fill"]["description"] = json!(format!(

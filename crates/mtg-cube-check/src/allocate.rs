@@ -1,6 +1,6 @@
-//! `check_cube` mode `allocate`: plan the unassigned copies across the cube before any pack is
-//! saved. `pack` mode sees one deck at a time, so one pack's picks can use up copies another
-//! counts on; this takes every pack at once, and either each pick has a copy or the printing and
+//! `check_cube` mode `allocate`: plan the owned, unassigned copies across the cube before any
+//! pack is saved. `pack` mode sees one deck at a time, so one pack's picks can use up copies
+//! another counts on; this takes every pack at once, and either each pick has a copy or the printing and
 //! the packs competing for it are named.
 //!
 //! Input is the document [`crate::fetch::allocation`] builds. The unit is the printing id. A
@@ -1004,6 +1004,27 @@ mod tests {
     }
 
     #[test]
+    fn an_ordered_copy_is_not_planned() {
+        let mut shelf = Shelf::stocked(recorded::pool());
+        let mut ordered = shelf
+            .stock
+            .iter()
+            .find(|r| r["printing_id"] == GIFT)
+            .unwrap()
+            .clone();
+        ordered["status"] = json!("ordered");
+        ordered["qty"] = json!(1);
+        shelf.stock.push(ordered);
+        let plan = planned(&shelf, &[pack("Alpha", &[GIFT]), pack("Beta", &[GIFT])]);
+        assert_eq!(
+            plan.contested.get(GIFT),
+            Some(&(1, 2)),
+            "shared: {:?}",
+            plan.shared.get(GIFT)
+        );
+    }
+
+    #[test]
     fn a_printing_with_a_copy_for_each_pack_is_shared_not_contested() {
         let shelf = Shelf::stocked(with_qty(GIFT, 2));
         let plan = planned(&shelf, &[pack("Alpha", &[GIFT]), pack("Beta", &[GIFT])]);
@@ -1023,9 +1044,10 @@ mod tests {
         let foil = recorded::pool()
             .into_iter()
             .filter(|r| r["printing_id"] == GIX && r["finish"] == "foil");
-        shelf
-            .queries
-            .insert("(is:foil) is:unassigned".to_string(), foil.collect());
+        shelf.queries.insert(
+            "(is:foil) is:unassigned status:owned".to_string(),
+            foil.collect(),
+        );
         shelf
     }
 
@@ -1085,9 +1107,10 @@ mod tests {
         let mut shelf = Shelf::stocked(recorded::pool());
         let mut moor = recorded::lands()[MOOR].clone();
         moor["qty"] = json!(1);
-        shelf
-            .queries
-            .insert("(t:land) is:unassigned".to_string(), vec![moor]);
+        shelf.queries.insert(
+            "(t:land) is:unassigned status:owned".to_string(),
+            vec![moor],
+        );
         let lands = json!({"name": "Alpha", "queries": ["t:land"], "picks": [MOOR]});
         let err = solve(&shelf, None, &[lands], false).err().unwrap();
         assert_eq!(
@@ -1213,7 +1236,7 @@ mod tests {
             asked,
             [
                 format!("lookup {GIFT}"),
-                "s:j25 cn:397 is:unassigned".to_string()
+                "s:j25 cn:397 is:unassigned status:owned".to_string()
             ]
         );
         let plan = planned(&shelf, &[unqueried("Alpha"), unqueried("Beta")]);

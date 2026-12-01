@@ -20,10 +20,10 @@ pub const MOOR: &str = "48760243-5614-46cd-b487-2ec09638921a";
 /// The group [`Shelf::group`] lists.
 pub const GROUP: &str = "Saved Packs";
 /// The pool search of a mono-black saved deck, as recorded.
-pub const BLACK_POOL: &str = "is:unassigned -t:land id<=b";
+pub const BLACK_POOL: &str = "is:unassigned status:owned -t:land id<=b";
 /// A plan pack's query, and what the checker runs for it.
 pub const PLAN_QUERY: &str = "id<=b -t:land";
-pub const PLAN_SEARCH: &str = "(id<=b -t:land) is:unassigned";
+pub const PLAN_SEARCH: &str = "(id<=b -t:land) is:unassigned status:owned";
 
 /// The rows of the recorded mono-black pool.
 pub fn pool() -> Vec<Value> {
@@ -46,6 +46,20 @@ pub fn id_of(name: &str) -> String {
     let row = rows.iter().find(|r| r["name"] == name);
     let row = row.unwrap_or_else(|| panic!("the pool has no {name}"));
     row["printing_id"].as_str().unwrap().to_string()
+}
+
+/// The rows deckdumpster answers `q` with: `status:owned` keeps owned copies only, and a query
+/// with no `status:` term also shows ordered ones (its `search/compiler.py`).
+fn answered<'a>(q: &str, rows: impl Iterator<Item = &'a Value>) -> Vec<Value> {
+    let shown: &[&str] = if q.contains("status:owned") {
+        &["owned"]
+    } else {
+        assert!(!q.contains("status:"), "unrecorded status term in {q}");
+        &["owned", "ordered"]
+    };
+    rows.filter(|r| shown.iter().any(|s| r["status"] == *s))
+        .cloned()
+        .collect()
 }
 
 pub struct Shelf {
@@ -104,18 +118,17 @@ impl Source for Shelf {
     fn search(&self, q: &str) -> Result<Vec<Value>, String> {
         self.asked.borrow_mut().push(q.to_string());
         if let Some(rows) = self.queries.get(q) {
-            return Ok(rows.clone());
+            return Ok(answered(q, rows.iter()));
         }
         let one_printing = q
-            .strip_suffix(" is:unassigned")
+            .strip_suffix(" is:unassigned status:owned")
             .and_then(|q| q.strip_prefix("s:")?.split_once(" cn:"));
         let (set, number) = one_printing.ok_or_else(|| format!("unrecorded query {q}"))?;
-        Ok(self
+        let of_printing = self
             .stock
             .iter()
-            .filter(|r| r["set_code"] == set && r["collector_number"] == number)
-            .cloned()
-            .collect())
+            .filter(|r| r["set_code"] == set && r["collector_number"] == number);
+        Ok(answered(q, of_printing))
     }
 
     fn lookup(&self, ids: &[&str]) -> Result<Vec<Value>, String> {
