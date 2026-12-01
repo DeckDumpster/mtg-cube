@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde_json::Value;
 
 use crate::fetch::is_land;
+use crate::pack::is_creature_type;
 use crate::{CREATURES, Failure, HIGH_MV, Kind, MAX_HIGH_MV, PACK_SPELLS, TWO_AND_THREE};
 
 const SLOTS: usize = PACK_SPELLS as usize;
@@ -211,7 +212,7 @@ impl<'a> Spell<'a> {
             id,
             name: field("name")?,
             oracle: field("oracle_id")?,
-            class: usize::from(!field("type_line")?.contains("Creature")),
+            class: usize::from(!is_creature_type(field("type_line")?)),
             bucket,
         })
     }
@@ -1095,6 +1096,42 @@ mod tests {
                 "allocate: Alpha picks {MOOR}, a land; picks are the 12 spells only, never lands"
             )
         );
+    }
+
+    #[test]
+    fn a_spell_with_a_back_land_face_is_a_pick() {
+        let mut rows = recorded::pool();
+        for row in rows.iter_mut().filter(|r| r["printing_id"] == GIFT) {
+            row["type_line"] = json!("Sorcery // Land");
+        }
+        let shelf = Shelf::stocked(rows);
+        let plan = planned(&shelf, &[pack("Alpha", &[GIFT])]);
+        assert_eq!(plan.summary[0].picks, 1);
+        assert!(plan.failures.is_empty(), "{:?}", messages(&plan));
+    }
+
+    #[test]
+    fn a_back_face_creature_is_not_a_creature_pick() {
+        let picks = twelve();
+        let mut rows = recorded::pool();
+        let creatures: BTreeSet<String> = rows
+            .iter()
+            .filter(|r| r["type_line"].as_str().unwrap().contains("Creature"))
+            .filter_map(|r| r["printing_id"].as_str())
+            .filter(|id| picks.iter().any(|p| p == id))
+            .map(str::to_string)
+            .collect();
+        // Turning 4 of the 8 leaves 4 front-face creatures, one short of the 5 a pack needs.
+        assert_eq!(creatures.len(), 8);
+        let turned: BTreeSet<&String> = creatures.iter().take(4).collect();
+        for row in &mut rows {
+            if turned.iter().any(|id| row["printing_id"] == id.as_str()) {
+                row["type_line"] = json!("Instant // Creature — Zombie");
+            }
+        }
+        let shelf = Shelf::stocked(rows);
+        let plan = planned(&shelf, &[picking("Alpha", &picks)]);
+        assert!(!plan.summary[0].shape, "{:?}", messages(&plan));
     }
 
     /// Twelve pool printings that meet the shape: 7 creatures; by mana value 1..5+: 2, 4, 3, 2, 1.
