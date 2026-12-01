@@ -2,6 +2,7 @@
 //! reads the access token Claude Code holds, never writes the store and never uses the refresh
 //! token (rotating it would break Claude Code's copy). A token is never printed.
 
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -117,10 +118,10 @@ fn keychain() -> Result<String, String> {
 }
 
 /// The text of Claude Code's credentials store, from this platform's one source:
-/// `$MTG_CUBE_CHECK_CLAUDE_CREDENTIALS` when set (tests), else the macOS login Keychain, else
+/// `named` (the value of `$MTG_CUBE_CHECK_CLAUDE_CREDENTIALS`, for tests) when set, else the macOS login Keychain, else
 /// `~/.claude/.credentials.json`.
-fn claude_credentials() -> Result<String, String> {
-    if let Some(path) = std::env::var_os(OVERRIDE) {
+fn claude_credentials(named: Option<OsString>) -> Result<String, String> {
+    if let Some(path) = named {
         return read_file(Path::new(&path));
     }
     if cfg!(target_os = "macos") {
@@ -131,13 +132,18 @@ fn claude_credentials() -> Result<String, String> {
     read_file(&PathBuf::from(home).join(".claude/.credentials.json"))
 }
 
-/// The token Claude Code holds for [`SITE`] now.
-pub fn claude_token() -> Result<String, String> {
-    let creds = claude_credentials()?;
-    let now = SystemTime::now()
+/// The token for [`SITE`] in the store, as of `now`.
+fn token_at(named: Option<OsString>, now: SystemTime) -> Result<String, String> {
+    let creds = claude_credentials(named)?;
+    let since = now
         .duration_since(UNIX_EPOCH)
         .map_err(|e| format!("the clock is before 1970: {e}"))?;
-    mcp_entry(&creds, SITE, now.as_millis() as u64).token()
+    mcp_entry(&creds, SITE, since.as_millis() as u64).token()
+}
+
+/// The token Claude Code holds for [`SITE`] now.
+pub fn claude_token() -> Result<String, String> {
+    token_at(std::env::var_os(OVERRIDE), SystemTime::now())
 }
 
 #[cfg(test)]
@@ -222,6 +228,24 @@ mod tests {
         ] {
             assert_eq!(mcp_entry(c, SITE, NOW), Mcp::Absent, "{c}");
         }
+    }
+
+    #[test]
+    fn the_named_store_is_read_and_its_expiry_is_in_milliseconds() {
+        let path = std::env::temp_dir().join(format!("creds-{}.json", std::process::id()));
+        let url = "https://magic.dumpster.cards/mcp";
+        std::fs::write(&path, creds(&[("deckdumpster", url, NOW + 600_000)])).unwrap();
+        let at = |ms| {
+            token_at(
+                Some(path.clone().into()),
+                UNIX_EPOCH + Duration::from_millis(ms),
+            )
+        };
+        let (before, after) = (at(NOW), at(NOW + 600_000));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(before, Ok("tok-deckdumpster".to_string()));
+        assert_eq!(after, Err(EXPIRED.to_string()));
+        assert!(at(NOW).unwrap_err().contains(&path.display().to_string()));
     }
 
     #[test]

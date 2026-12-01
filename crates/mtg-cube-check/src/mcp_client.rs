@@ -1,11 +1,12 @@
 //! Just enough of an MCP Streamable HTTP client to call deckdumpster's tools: each message is a
 //! POST to `/mcp`, answered with a JSON body or a `text/event-stream`.
 
-use std::io::{BufRead, BufReader};
-use std::time::Duration;
+use std::io::{BufRead, BufReader, Read};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
-use reqwest::blocking::{Client, Response};
+use reqwest::blocking::{Client, RequestBuilder};
 use reqwest::header::{ACCEPT, CONTENT_TYPE, USER_AGENT};
 use serde_json::{Value, json};
 
@@ -28,6 +29,31 @@ pub struct McpClient {
     http: Option<Client>,
     session: Option<Session>,
     last_id: u64,
+    deadline: Duration,
+}
+
+/// A reply's `result` or `error` message (null for a notification) and its `Mcp-Session-Id`.
+type Reply = (Value, Option<String>);
+
+fn late(deadline: Duration) -> String {
+    format!("/mcp: no reply within {deadline:?}")
+}
+
+/// A body that cannot be read past the request's deadline. reqwest's blocking timeout starts
+/// again at every read, so a stream that keeps sending would otherwise never end.
+struct Until<R> {
+    body: R,
+    end: Instant,
+    deadline: Duration,
+}
+
+impl<R: Read> Read for Until<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if Instant::now() >= self.end {
+            return Err(std::io::Error::other(late(self.deadline)));
+        }
+        self.body.read(buf)
+    }
 }
 
 /// An error and what caused it: reqwest's own text stops at "error sending request".
@@ -74,6 +100,7 @@ impl McpClient {
             http: None,
             session: None,
             last_id: 0,
+            deadline: DEADLINE,
         }
     }
 
@@ -120,7 +147,7 @@ impl McpClient {
             .to_string();
         self.session = Some(Session { protocol, id });
         let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        if let Err(e) = self.post(&ready) {
+        if let Err(e) = self.post(&ready, None) {
             self.session = None;
             return Err(e);
         }
@@ -128,27 +155,11 @@ impl McpClient {
     }
 
     /// Sends one request; returns its `result` and the reply's `Mcp-Session-Id`.
-    fn request(&mut self, method: &str, params: Value) -> Result<(Value, Option<String>), String> {
+    fn request(&mut self, method: &str, params: Value) -> Result<Reply, String> {
         self.last_id += 1;
         let id = self.last_id;
-        let reply =
-            self.post(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
-        let header = |name: &str| {
-            let value = reply.headers().get(name)?.to_str().ok()?;
-            Some(value.to_string())
-        };
-        let session = header("mcp-session-id");
-        let kind = header("content-type").unwrap_or_default();
-        let kind = kind.split(';').next().unwrap_or("").trim();
-        let mut message = if kind.eq_ignore_ascii_case("text/event-stream") {
-            from_events(BufReader::new(reply), id)?
-        } else if kind.eq_ignore_ascii_case("application/json") {
-            let body = reply.text().map_err(|e| format!("/mcp: {}", chain(&e)))?;
-            response_to(&body, id)
-                .ok_or_else(|| format!("/mcp: not a reply to the request: {body}"))?
-        } else {
-            return Err(format!("/mcp: unexpected Content-Type '{kind}'"));
-        };
+        let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let (mut message, session) = self.post(&message, Some(id))?;
         if let Some(error) = message.get("error") {
             return Err(error["message"]
                 .as_str()
@@ -157,13 +168,14 @@ impl McpClient {
         Ok((message["result"].take(), session))
     }
 
-    /// POSTs one message and returns the reply if its status is a success.
-    fn post(&mut self, message: &Value) -> Result<Response, String> {
+    /// POSTs one message and, when it is request `id`, reads the reply to it, all within one
+    /// deadline.
+    fn post(&mut self, message: &Value, id: Option<u64>) -> Result<Reply, String> {
         let http = match &self.http {
             Some(http) => http.clone(),
             None => {
                 let http = Client::builder()
-                    .timeout(DEADLINE)
+                    .timeout(self.deadline)
                     .build()
                     .map_err(|e| format!("/mcp: {}", chain(&e)))?;
                 self.http.insert(http).clone()
@@ -182,23 +194,70 @@ impl McpClient {
                 request = request.header("Mcp-Session-Id", id);
             }
         }
-        let reply = request.send().map_err(|e| format!("/mcp: {}", chain(&e)))?;
-        let status = reply.status();
-        if status == StatusCode::UNAUTHORIZED {
-            return Err(site::EXPIRED.to_string());
-        }
-        if !status.is_success() {
-            let body = reply.text().map_err(|e| format!("/mcp: {}", chain(&e)))?;
-            return Err(format!("/mcp: HTTP {}: {body}", status.as_u16()));
-        }
-        Ok(reply)
+        let deadline = self.deadline;
+        let end = Instant::now() + deadline;
+        let (send, receive) = mpsc::channel();
+        // On its own thread, so the wait ends on time wherever the exchange is blocked.
+        std::thread::spawn(move || {
+            let _ = send.send(exchange(request, id, end, deadline));
+        });
+        receive.recv_timeout(deadline).map_err(|_| late(deadline))?
     }
+}
+
+fn text(mut body: impl Read) -> Result<String, String> {
+    let mut text = String::new();
+    body.read_to_string(&mut text)
+        .map_err(|e| format!("/mcp: {}", chain(&e)))?;
+    Ok(text)
+}
+
+/// One request and its reply, on [`McpClient::post`]'s thread.
+fn exchange(
+    request: RequestBuilder,
+    id: Option<u64>,
+    end: Instant,
+    deadline: Duration,
+) -> Result<Reply, String> {
+    let reply = request.send().map_err(|e| format!("/mcp: {}", chain(&e)))?;
+    let status = reply.status();
+    if status == StatusCode::UNAUTHORIZED {
+        return Err(site::EXPIRED.to_string());
+    }
+    let header = |name: &str| {
+        let value = reply.headers().get(name)?.to_str().ok()?;
+        Some(value.to_string())
+    };
+    let session = header("mcp-session-id");
+    let kind = header("content-type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or("").trim();
+    let body = Until {
+        body: reply,
+        end,
+        deadline,
+    };
+    if !status.is_success() {
+        let body = text(body)?;
+        return Err(format!("/mcp: HTTP {}: {body}", status.as_u16()));
+    }
+    let Some(id) = id else {
+        return Ok((Value::Null, session));
+    };
+    let message = if kind.eq_ignore_ascii_case("text/event-stream") {
+        from_events(BufReader::new(body), id)?
+    } else if kind.eq_ignore_ascii_case("application/json") {
+        let body = text(body)?;
+        response_to(&body, id).ok_or_else(|| format!("/mcp: not a reply to the request: {body}"))?
+    } else {
+        return Err(format!("/mcp: unexpected Content-Type '{kind}'"));
+    };
+    Ok((message, session))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loopback::{Behaviour, Server, TOKEN};
+    use crate::loopback::{Behaviour, Server, Stall, TOKEN};
 
     fn call(behaviour: Behaviour) -> (Result<Value, String>, Server) {
         let server = Server::start(behaviour);
@@ -277,6 +336,24 @@ mod tests {
                 ..Behaviour::default()
             });
             assert_eq!(result, Err("the server fell over".to_string()));
+        }
+    }
+
+    #[test]
+    fn a_stream_that_never_replies_is_cut_at_the_deadline() {
+        for stall in [Stall::KeepAlives, Stall::UnendingLine, Stall::Silence] {
+            let server = Server::start(Behaviour {
+                stall: Some(stall),
+                ..Behaviour::default()
+            });
+            let mut client = McpClient::new(&server.base, TOKEN.to_string());
+            client.deadline = Duration::from_millis(100);
+            let refused = client.call("get_deck", json!({"id": 35})).unwrap_err();
+            // reqwest's own read timeout may be the one that ends a silent stream.
+            assert!(
+                refused == "/mcp: no reply within 100ms" || refused.contains("timed out"),
+                "{stall:?}: {refused}"
+            );
         }
     }
 

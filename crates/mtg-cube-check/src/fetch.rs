@@ -73,6 +73,12 @@ pub enum Decks {
     Group(String),
 }
 
+/// `text` with every line naming its deck by `label`.
+fn labelled_lines<'a>(label: &str, text: impl Iterator<Item = &'a str>) -> String {
+    let lines: Vec<String> = text.map(|l| format!("{label}: {l}")).collect();
+    lines.join("\n")
+}
+
 /// The pack check of each deck: the exit code, the worst of the decks', and the text. With more
 /// than one deck every line names its deck, and a deck that cannot be judged does not hide the
 /// others.
@@ -90,17 +96,20 @@ pub fn check_packs(src: &dyn Source, decks: Decks) -> (i32, String) {
     let (mut worst, mut lines) = (0, Vec::new());
     for id in ids {
         let (code, text) = match src.deck(id) {
-            // The source's error already names the deck.
-            Err(e) => (2, e),
+            // The source's error already names the deck on its first line.
+            Err(e) => {
+                let mut rest = e.lines();
+                let first = rest.next().unwrap_or_default();
+                let rest = labelled_lines(&format!("deck {id}"), rest);
+                let text = [first, &rest].join("\n");
+                (2, text.trim_end_matches('\n').to_string())
+            }
             Ok(doc) => {
                 let (code, text) = crate::render(check_pack_value(&doc));
                 if several {
                     let name = doc["deck"]["name"].as_str().unwrap_or("(unnamed)");
-                    let labelled: Vec<String> = text
-                        .lines()
-                        .map(|l| format!("deck {id} {name}: {l}"))
-                        .collect();
-                    (code, labelled.join("\n"))
+                    let label = format!("deck {id} {name}");
+                    (code, labelled_lines(&label, text.lines()))
                 } else {
                     (code, text)
                 }
@@ -201,6 +210,44 @@ mod tests {
         let missing = vec!["deck 999: deck not found".to_string()];
         let want = [labelled(15), missing, labelled(19)].concat().join("\n");
         assert_eq!(text, want);
+    }
+
+    #[test]
+    fn every_line_of_a_long_error_names_its_deck() {
+        let server = Server::start(Behaviour {
+            fail: Some((502, "<html>\nbad gateway\n</html>".to_string())),
+            ..Behaviour::default()
+        });
+        let (text, is_error) = check_cube(&server, json!({"mode": "pack", "deck_ids": [15, 19]}));
+        assert!(is_error, "{text}");
+        let want = [15, 19].map(|id| {
+            format!("deck {id}: /mcp: HTTP 502: <html>\ndeck {id}: bad gateway\ndeck {id}: </html>")
+        });
+        assert_eq!(text, want.join("\n"));
+    }
+
+    #[test]
+    fn a_broken_rule_is_a_result_and_not_a_tool_error() {
+        let failing = prod::DECKS
+            .iter()
+            .map(|&(id, _)| id)
+            .find(|&id| crate::render(check_pack_value(&prod::deck(id))).0 == 1)
+            .expect("a capture that breaks a rule");
+        let id = i64::from(failing);
+        let server = Server::start(Behaviour::with_decks(&[15, failing]));
+        assert!(of_file(failing).starts_with("FAIL "));
+        assert_eq!(check_cube(&server, one_deck(id)), (of_file(failing), false));
+        let site = Site::new(&server.base, TOKEN.to_string());
+        let want = [labelled(15), labelled(failing)].concat().join("\n");
+        assert_eq!(
+            check_packs(&site, Decks::Ids(vec![15, id])),
+            (1, want.clone())
+        );
+        assert_eq!(
+            check_cube(&server, json!({"mode": "pack", "deck_ids": [15, id]})),
+            (want, false)
+        );
+        assert_eq!(check_packs(&site, Decks::Ids(vec![id, 999])).0, 2);
     }
 
     #[test]

@@ -13,11 +13,21 @@ use crate::prod;
 pub const TOKEN: &str = "tok-loopback";
 pub const SESSION: &str = "session-1";
 
+/// An event stream that never replies: what it does instead.
+#[derive(Clone, Copy, Debug)]
+pub enum Stall {
+    KeepAlives,
+    UnendingLine,
+    Silence,
+}
+
 /// How the server frames and answers; the default is the server as deployed.
 #[derive(Default)]
 pub struct Behaviour {
     /// Reply as `text/event-stream` and set `Mcp-Session-Id`.
     pub sse: bool,
+    /// Answer with an event stream that stalls, until the client hangs up.
+    pub stall: Option<Stall>,
     /// Leave `structuredContent` out of tool results.
     pub text_only: bool,
     /// Answer every request with this status and body.
@@ -114,12 +124,33 @@ fn answer(mut stream: TcpStream, behaviour: &Behaviour, record: &Mutex<Vec<Reque
         return;
     };
     record.lock().unwrap().push(request.clone());
+    if let Some(how) = behaviour.stall {
+        return stall(stream, how);
+    }
     let (status, kind, extra, body) = response(&request, behaviour);
     let _ = write!(
         stream,
         "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
         body.len()
     );
+}
+
+fn stall(mut stream: TcpStream, how: Stall) {
+    let head = "HTTP/1.1 200 X\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+    let more: &[u8] = match how {
+        Stall::KeepAlives => b": keep-alive\r\n\r\n",
+        Stall::UnendingLine => b"data: ",
+        Stall::Silence => {
+            let _ = stream.write_all(head.as_bytes());
+            // Returns when the client closes its end.
+            let _ = stream.read(&mut [0]);
+            return;
+        }
+    };
+    let mut sent = stream.write_all(head.as_bytes());
+    while sent.is_ok() {
+        sent = stream.write_all(more);
+    }
 }
 
 fn response(request: &Request, behaviour: &Behaviour) -> (u16, &'static str, String, String) {
