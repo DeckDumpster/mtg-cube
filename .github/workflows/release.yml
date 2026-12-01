@@ -1,0 +1,44 @@
+# Builds mtg-cube-check for a v* tag and attaches it to the GitHub release.
+# The pin of a release lands through the queue, not from this workflow.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p mtg-cube-check --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/mtg-cube-check mtg-cube-check-${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mtg-cube-check-${{ matrix.target }}
+          path: mtg-cube-check-${{ matrix.target }}
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mtg-cube-check-*
+          merge-multiple: true
+      - run: sha256sum mtg-cube-check-* > SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" mtg-cube-check-* SHA256SUMS --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

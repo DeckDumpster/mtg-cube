@@ -1,0 +1,8 @@
+image = "docker.io/library/rust:1.99.1-slim-bookworm"
+workdir = "/work"
+timeout = 1200
+default = ["gate"]
+
+# Runs the same commands as .github/workflows/gate.yml; the two are kept in step.
+[tier.gate]
+argv = ["bash", "-c", "set -euo pipefail; rustup component add clippy rustfmt; cargo fmt --check; cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace"]

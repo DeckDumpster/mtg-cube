@@ -1,0 +1,6 @@
+# Rows `work checks` runs before a branch is submitted. Add a [[check]] with name, run, budget_ms.
+
+[[check]]
+name = "fmt"
+run = "cargo fmt --check"
+budget_ms = 60000
