@@ -23,7 +23,7 @@ pub const DIGEST_CARD_FIELDS: [&str; 11] = [
     "min_rarity",
 ];
 
-/// The lines of the vector in deckdumpster's `tests/test_mcp_digest.py` (as of sp-49brsa).
+/// The lines of the vector in deckdumpster's `tests/test_mcp_digest.py` .
 pub const VECTOR_LINES: &str = r#"[{"printing_id":"p-bolt","qty":4,"reserved":3,"zone":"mainboard"},{"printing_id":"p-fire","qty":1,"reserved":0,"zone":"sideboard"}]"#;
 /// The card objects of that vector.
 pub const VECTOR_CARDS: &str = r#"{"p-bolt":{"name":"Lightning Bolt","type_line":"Instant","mana_cost":"{R}","cmc":1.0,"rarity":"common","colors":"[\"R\"]","color_identity":"[\"R\"]","set_code":"lea","collector_number":"161","oracle_text":"Lightning Bolt deals 3 damage to any target.","min_rarity":"common","keywords":[],"tcg_price":"1.25","image_uri":"https://img.test/bolt.jpg"},"p-fire":{"name":"Fire // Ice — Æ","type_line":"Instant // Instant","mana_cost":"{1}{R} // {1}{U}","cmc":4.0,"rarity":"uncommon","colors":"[\"U\", \"R\"]","color_identity":null,"set_code":"apc","collector_number":"128","oracle_text":"Fire deals 2 damage — divided.\n//\nTap target permanent.\nDraw a card.","min_rarity":"uncommon"}}"#;
@@ -82,6 +82,7 @@ pub fn verify_digest(doc: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prod;
     use serde_json::json;
 
     fn vector_doc() -> Value {
@@ -102,27 +103,55 @@ mod tests {
     }
 
     #[test]
+    fn every_prod_fixture_verifies() {
+        for (id, _) in prod::DECKS {
+            assert_eq!(verify_digest(&prod::deck(id)), Ok(()), "deck-{id}");
+        }
+    }
+
+    /// A capture added to the directory and not to the list would go unverified.
+    #[test]
+    fn every_prod_fixture_file_is_listed() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/prod");
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("deck-") && n.ends_with(".json"))
+            .collect();
+        files.sort();
+        let mut listed: Vec<String> = prod::DECKS
+            .iter()
+            .map(|(id, _)| format!("deck-{id}.json"))
+            .collect();
+        listed.sort();
+        assert_eq!(files, listed);
+    }
+
+    #[test]
     fn one_altered_card_field_is_refused() {
-        assert_eq!(verify_digest(&vector_doc()), Ok(()));
         let refused = Err("this is not the saved deck: digest mismatch".to_string());
+        let id = prod::deck(35)["lines"][0]["printing_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
-        let mut doc = vector_doc();
-        doc["cards"]["p-bolt"]["mana_cost"] = json!("{R}{R}");
+        let mut doc = prod::deck(35);
+        doc["cards"][&id]["mana_cost"] = json!("{B}{B}");
         assert_eq!(verify_digest(&doc), refused);
 
-        let mut doc = vector_doc();
-        doc["lines"][0]["qty"] = json!(3);
+        let mut doc = prod::deck(35);
+        doc["lines"][0]["qty"] = json!(2);
         assert_eq!(verify_digest(&doc), refused);
 
-        let mut doc = vector_doc();
-        doc["lines"][0]["zone"] = json!("commander");
-        doc["cards"]["p-bolt"]["tcg_price"] = json!("9.99");
+        let mut doc = prod::deck(35);
+        doc["lines"][0]["zone"] = json!("sideboard");
+        doc["cards"][&id]["tcg_price"] = json!("999.99");
         assert_eq!(verify_digest(&doc), Ok(()));
     }
 
     #[test]
     fn a_document_without_a_digest_is_refused() {
-        let mut doc = vector_doc();
+        let mut doc = prod::deck(35);
         doc.as_object_mut().unwrap().remove("lines_digest");
         assert_eq!(
             verify_digest(&doc),

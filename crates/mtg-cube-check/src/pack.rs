@@ -25,8 +25,8 @@ struct Card {
     type_line: String,
     mana_cost: Option<String>,
     cmc: f64,
-    /// Served as a string of JSON: `["B"]`.
-    color_identity: String,
+    /// Served as a string of JSON, `["B"]`; null when empty, as the server stores an empty list.
+    color_identity: Option<String>,
     min_rarity: String,
 }
 
@@ -157,8 +157,11 @@ fn parse_line(line: &Value, cards: &Value) -> Result<Line, String> {
         .to_string();
     let card: Card =
         serde_json::from_value(Value::Object(covered)).map_err(|e| format!("card '{who}': {e}"))?;
-    let identity: Vec<String> = serde_json::from_str(&card.color_identity)
-        .map_err(|e| format!("card '{who}': color_identity: {e}"))?;
+    let identity: Vec<String> = match &card.color_identity {
+        None => Vec::new(),
+        Some(served) => serde_json::from_str(served)
+            .map_err(|e| format!("card '{who}': color_identity: {e}"))?,
+    };
     let identity = identity
         .iter()
         .map(|s| {
@@ -389,73 +392,67 @@ pub fn check_pack_value(doc: &Value) -> Result<Vec<Failure>, String> {
 mod tests {
     use super::*;
     use crate::digest::lines_digest;
-    use crate::render;
+    use crate::{prod, render};
     use serde_json::json;
 
-    fn card(name: &str, types: &str, cost: &str, mv: u8, identity: &[&str], rarity: &str) -> Value {
-        json!({
-            "name": name,
-            "type_line": types,
-            "mana_cost": cost,
-            "cmc": f64::from(mv),
-            "color_identity": serde_json::to_string(identity).unwrap(),
-            "min_rarity": rarity,
-        })
+    /// The capture most tests edit: "Clerics v4", which meets every rule with no note.
+    /// Lines 0-10 and 14 are its twelve spells; 11 and 12 hold five and two Swamps, 13 a
+    /// Thriving Moor. It has 8 creatures, 4 spells at MV 2-3, 2 rares and 5 uncommons.
+    const BASE: u32 = 35;
+
+    fn base() -> Value {
+        prod::deck(BASE)
     }
 
     fn redigest(doc: &mut Value) {
         doc["lines_digest"] = json!(lines_digest(&doc["lines"], &doc["cards"]).unwrap());
     }
 
-    /// A made-up black pack that meets every rule. It is not a captured `get_deck` result.
-    /// Line `i` holds printing `p<i>`: 0-11 are the spells, 12 the six Swamps, 13-14 the
-    /// nonbasic lands.
-    fn synthetic_pack() -> Value {
-        let creature = "Creature — Zombie";
-        let b: &[&str] = &["B"];
-        let spells = [
-            (creature, "{B}", 1, "mythic"),
-            (creature, "{1}{B}", 2, "rare"),
-            (creature, "{1}{B}", 2, "uncommon"),
-            (creature, "{1}{B}", 2, "uncommon"),
-            (creature, "{2}{B}", 3, "uncommon"),
-            (creature, "{2}{B}", 3, "uncommon"),
-            (creature, "{2}{B}", 3, "common"),
-            ("Instant", "{1}{B}", 2, "common"),
-            ("Instant", "{3}{B}", 4, "common"),
-            ("Sorcery", "{3}{B}", 4, "common"),
-            ("Sorcery", "{4}{B}", 5, "common"),
-            ("Sorcery", "{3}{B}{B}{B}", 6, "common"),
-        ];
-        let mut lines = Vec::new();
-        let mut cards = Map::new();
-        let mut add = |qty: u64, card: Value| {
-            let id = format!("p{}", lines.len());
-            lines
-                .push(json!({"printing_id": id, "qty": qty, "reserved": qty, "zone": "mainboard"}));
-            cards.insert(id, card);
-        };
-        for (i, (types, cost, mv, rarity)) in spells.into_iter().enumerate() {
-            add(1, card(&format!("Spell {i}"), types, cost, mv, b, rarity));
+    /// The printing id and card object of `name` as captured deck `deck` serves them.
+    fn probe(deck: u32, name: &str) -> (String, Value) {
+        let doc = prod::deck(deck);
+        let (id, card) = doc["cards"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, card)| card["name"] == name)
+            .unwrap_or_else(|| panic!("deck-{deck} has no {name}"));
+        (id.clone(), card.clone())
+    }
+
+    /// Puts a captured card on line `i`.
+    fn swap(doc: &mut Value, i: usize, (id, card): (String, Value)) {
+        doc["lines"][i]["printing_id"] = json!(id);
+        doc["cards"][id] = card;
+        redigest(doc);
+    }
+
+    /// The base with a captured card on each of the lines.
+    fn swapped<const N: usize>(swaps: [(usize, u32, &str); N]) -> Value {
+        let mut doc = base();
+        for (i, deck, name) in swaps {
+            swap(&mut doc, i, probe(deck, name));
         }
-        add(6, card("Swamp", "Basic Land — Swamp", "", 0, b, "common"));
-        add(1, card("Dim Cave", "Land", "", 0, b, "common"));
-        add(1, card("Old Bog", "Land — Swamp", "", 0, &[], "common"));
-        let mut doc = json!({"lines": lines, "cards": cards});
-        redigest(&mut doc);
         doc
     }
 
-    /// The pack with `probe` as the card on line `i`.
-    fn with_card(i: usize, probe: Value) -> Value {
-        let mut doc = synthetic_pack();
-        doc["cards"][format!("p{i}")] = probe;
-        redigest(&mut doc);
+    /// Sets one field of the card on each of the lines, for what no captured card has.
+    fn set_card(doc: &mut Value, lines: impl IntoIterator<Item = usize>, key: &str, value: Value) {
+        for i in lines {
+            let id = doc["lines"][i]["printing_id"].as_str().unwrap().to_string();
+            doc["cards"][id][key] = value.clone();
+        }
+        redigest(doc);
+    }
+
+    fn with_field(lines: impl IntoIterator<Item = usize>, key: &str, value: Value) -> Value {
+        let mut doc = base();
+        set_card(&mut doc, lines, key, value);
         doc
     }
 
     fn with_line(i: usize, key: &str, value: u64) -> Value {
-        let mut doc = synthetic_pack();
+        let mut doc = base();
         doc["lines"][i][key] = json!(value);
         redigest(&mut doc);
         doc
@@ -482,253 +479,276 @@ mod tests {
         found[0].to_string()
     }
 
-    fn black(name: &str, types: &str, cost: &str, mv: u8, rarity: &str) -> Value {
-        card(name, types, cost, mv, &["B"], rarity)
+    #[test]
+    fn the_unedited_base_is_ok() {
+        assert_eq!(render(check_pack_value(&base())), (0, "ok".into()));
     }
 
+    /// Each real deck is judged, none refused as unreadable, and fails only these rules.
     #[test]
-    fn the_unedited_pack_is_ok() {
-        assert_eq!(
-            render(check_pack_value(&synthetic_pack())),
-            (0, "ok".into())
-        );
+    fn every_prod_deck_is_judged() {
+        for (id, _) in prod::DECKS {
+            let (code, text) = render(check_pack_value(&prod::deck(id)));
+            let failed: Vec<&str> = text
+                .lines()
+                .filter_map(|l| l.strip_prefix("FAIL ")?.split(':').next())
+                .collect();
+            let wanted: &[&str] = match id {
+                26 => &["colour"],
+                31 | 38 | 94 | 97 => &["rarity"],
+                _ => &[],
+            };
+            assert_eq!(failed, wanted, "deck-{id}: {text}");
+            assert_eq!(code, i32::from(!wanted.is_empty()), "deck-{id}: {text}");
+        }
     }
 
     #[test]
     fn shape_passes() {
-        passes("shape", &synthetic_pack());
+        passes("shape", &base());
     }
 
     #[test]
     fn shape_fails() {
-        let line = fails("shape", &with_line(12, "qty", 5));
+        let line = fails("shape", &with_line(11, "qty", 4));
         assert!(line.contains("19 cards, 12 spells, 7 lands"), "{line}");
     }
 
     #[test]
     fn lands_passes() {
-        passes("lands", &synthetic_pack());
+        // "Grave Robbers v3" has two nonbasic lands: Memorial to Folly and Thriving Moor.
+        passes("lands", &prod::deck(38));
     }
 
     #[test]
     fn lands_fails() {
-        let green = card("Grove", "Land — Forest", "", 0, &["G"], "common");
-        let line = fails("lands", &with_card(13, green));
-        assert!(line.contains("Grove does not produce B"), "{line}");
-
-        let line = fails(
-            "lands",
-            &with_card(12, black("Cave", "Land", "", 0, "common")),
-        );
-        assert!(line.contains("8 nonbasic lands"), "{line}");
-        assert!(line.contains("Cave, Dim Cave, Old Bog"), "{line}");
+        let line = fails("lands", &swapped([(12, 38, "Memorial to Folly")]));
+        assert!(line.contains("3 nonbasic lands"), "{line}");
+        assert!(line.contains("Memorial to Folly, Thriving Moor"), "{line}");
     }
 
+    /// Every captured land makes black, so the off-colour one is an edit.
+    #[test]
+    fn a_land_makes_the_pack_colour_by_identity_or_basic_land_type() {
+        let mut doc = with_field([13], "color_identity", json!("[\"G\"]"));
+        let line = fails("lands", &doc);
+        assert!(line.contains("Thriving Moor does not produce B"), "{line}");
+
+        set_card(&mut doc, [13], "type_line", json!("Land — Swamp"));
+        passes("lands", &doc);
+    }
+
+    /// The server serves an empty identity as null, as on this artifact.
     #[test]
     fn colour_passes() {
-        let artifact = card("Relic", "Artifact", "{2}", 2, &[], "common");
-        passes("colour", &with_card(7, artifact));
+        let blade = probe(19, "Blade of the Bloodchief");
+        assert_eq!(blade.1["color_identity"], Value::Null);
+        passes("colour", &swapped([(0, 19, "Blade of the Bloodchief")]));
     }
 
     #[test]
     fn colour_fails() {
-        let white = card("Angel", "Instant", "{1}{W}", 2, &["W"], "common");
-        let line = fails("colour", &with_card(7, white));
-        assert!(line.contains("Angel is outside B"), "{line}");
+        let line = fails("colour", &swapped([(0, 26, "Unburial Rites")]));
+        assert!(line.contains("Unburial Rites is outside B"), "{line}");
     }
 
     #[test]
     fn a_pack_with_no_leading_colour_fails_colour() {
-        let mut doc = synthetic_pack();
-        for i in 0..12 {
-            doc["cards"][format!("p{i}")]["color_identity"] = json!("[]");
-        }
-        redigest(&mut doc);
+        let spells = (0..11).chain([14]);
+        let mut doc = with_field(spells, "color_identity", Value::Null);
         let line = fails("colour", &doc);
         assert!(
             line.contains("cannot tell the pack's colour (W 0, U 0, B 0, R 0, G 0)"),
             "{line}"
         );
 
-        for i in 0..2 {
-            let identity = ["[\"B\"]", "[\"G\"]"][i];
-            doc["cards"][format!("p{i}")]["color_identity"] = json!(identity);
-        }
-        redigest(&mut doc);
+        set_card(&mut doc, [0], "color_identity", json!("[\"B\"]"));
+        set_card(&mut doc, [1], "color_identity", json!("[\"G\"]"));
         assert!(fails("colour", &doc).contains("B 1, R 0, G 1"));
     }
 
     #[test]
     fn hybrid_counts_as_either_colour() {
-        let spell = |cost| card("Mixed", "Instant", cost, 2, &["B", "G"], "common");
-        passes("colour", &with_card(7, spell("{1}{B/G}")));
-        fails("colour", &with_card(7, spell("{1}{G}")));
-        fails("colour", &with_card(7, spell("{B/G}{G}")));
+        let spell = |cost: &str| {
+            let mut doc = with_field([0], "color_identity", json!("[\"B\", \"G\"]"));
+            set_card(&mut doc, [0], "mana_cost", json!(cost));
+            doc
+        };
+        passes("colour", &spell("{1}{B/G}"));
+        fails("colour", &spell("{1}{G}"));
+        fails("colour", &spell("{B/G}{G}"));
         // An off colour the cost does not carry, as an activated ability's, is not hybrid.
-        fails("colour", &with_card(7, spell("{1}{B}")));
-        fails("colour", &with_card(7, spell("{B}{2/G}")));
+        fails("colour", &spell("{1}{B}"));
+        fails("colour", &spell("{B}{2/G}"));
     }
 
     #[test]
     fn singleton_passes() {
-        passes("singleton", &synthetic_pack());
+        // Two lines of Swamps, seven copies.
+        passes("singleton", &base());
     }
 
     #[test]
     fn singleton_fails() {
-        let twin = black("Spell 8", "Instant", "{1}{B}", 2, "common");
-        let line = fails("singleton", &with_card(7, twin));
-        assert!(line.contains("2 copies of Spell 8"), "{line}");
+        let line = fails("singleton", &swapped([(0, BASE, "Priest of Gix")]));
+        assert!(line.contains("2 copies of Priest of Gix"), "{line}");
     }
 
     #[test]
     fn rarity_passes() {
-        passes("rarity", &synthetic_pack());
-        let third = black("Third", "Instant", "{1}{B}", 2, "rare");
-        passes("rarity", &with_card(7, third));
+        passes("rarity", &base());
+        passes("rarity", &swapped([(0, 22, "Massacre Wurm")]));
     }
 
     #[test]
     fn rarity_fails() {
-        let second = black("Second", "Instant", "{1}{B}", 2, "mythic");
-        let line = fails("rarity", &with_card(7, second));
-        assert!(line.contains("Second x1 (mythic)"), "{line}");
-
-        let common = black("Plain", "Creature", "{B}", 1, "common");
-        let line = fails("rarity", &with_card(0, common));
+        // Priest of Forgotten Gods, a rare, becomes a common.
+        let line = fails("rarity", &swapped([(5, 97, "Disfigure")]));
         assert!(line.contains("1 rare or mythic"), "{line}");
+        assert!(
+            line.contains("Vito, Thorn of the Dusk Rose x1 (rare)"),
+            "{line}"
+        );
+
+        let two_mythics = swapped([(0, 22, "Massacre Wurm"), (5, 26, "Grave Titan")]);
+        let line = fails("rarity", &two_mythics);
+        assert!(line.contains("3 rare or mythic, 2 mythic"), "{line}");
+        assert!(line.contains("Grave Titan x1 (mythic)"), "{line}");
     }
 
     #[test]
     fn rarity_is_read_from_min_rarity_not_the_printing() {
-        let mut reprint = black("Reprint", "Instant", "{1}{B}", 2, "common");
-        reprint["rarity"] = json!("mythic");
-        passes("rarity", &with_card(7, reprint));
+        let (_, confidant) = probe(25, "Dark Confidant");
+        assert_eq!(
+            (&confidant["rarity"], &confidant["min_rarity"]),
+            (&json!("mythic"), &json!("rare"))
+        );
+        // As a printing it would be a second mythic; by min_rarity it is the second rare.
+        let doc = swapped([(0, 22, "Massacre Wurm"), (5, 25, "Dark Confidant")]);
+        passes("rarity", &doc);
     }
 
     #[test]
     fn creatures_passes() {
-        passes("creatures", &synthetic_pack());
+        passes("creatures", &base());
     }
 
     #[test]
     fn creatures_fails() {
-        // Only the front face makes a creature.
-        let mut doc = synthetic_pack();
-        for i in 0..3 {
-            doc["cards"][format!("p{i}")]["type_line"] = json!("Instant // Creature — Zombie");
-        }
-        redigest(&mut doc);
-        let line = fails("creatures", &doc);
+        let ten = swapped([(0, 24, "Typhoid Rats"), (3, 24, "Black Cat")]);
+        assert!(fails("creatures", &ten).contains("10 creature spells"));
+    }
+
+    #[test]
+    fn only_the_front_face_makes_a_creature() {
+        let types = json!("Instant // Creature — Zombie");
+        passes("creatures", &with_field([1], "type_line", types.clone()));
+        let line = fails("creatures", &with_field([1, 2, 5, 6], "type_line", types));
         assert!(line.contains("4 creature spells"), "{line}");
     }
 
     #[test]
     fn curve_passes() {
-        passes("curve", &synthetic_pack());
+        passes("curve", &base());
     }
 
     #[test]
     fn curve_fails() {
-        let free = black("Free", "Instant", "{0}", 0, "common");
-        assert!(fails("curve", &with_card(8, free)).contains("1 at MV 0"));
-
-        let mut doc = synthetic_pack();
-        for i in 4..7 {
-            doc["cards"][format!("p{i}")]["cmc"] = json!(7.0);
-        }
-        redigest(&mut doc);
-        let line = fails("curve", &doc);
-        assert!(line.contains("4 at MV 2 and 0 at MV 3"), "{line}");
-        assert!(line.contains("5 at MV 5 or more"), "{line}");
+        // Priest of Forgotten Gods (MV 2) becomes Gravedigger (MV 4).
+        let line = fails("curve", &swapped([(5, 29, "Gravedigger")]));
+        assert!(line.contains("1 at MV 2 and 2 at MV 3"), "{line}");
     }
 
     #[test]
-    fn pips_passes() {
-        let split = black(
-            "Split",
-            "Instant // Instant",
-            "{B}{B} // {B}{B}",
-            4,
-            "common",
-        );
-        passes("pips", &with_card(8, split));
-    }
+    fn curve_allows_nothing_at_zero_and_at_most_four_at_five_or_more() {
+        let free = with_field([0], "cmc", json!(0.0));
+        assert!(fails("curve", &free).contains("1 at MV 0"));
 
-    #[test]
-    fn pips_fails() {
-        let second = black("Greedy", "Instant", "{B/G}{2/B}{B/P}", 4, "common");
-        let line = fails("pips", &with_card(8, second));
-        assert!(line.contains("Greedy x1 (3 pips)"), "{line}");
-
-        let four = black(
-            "Four",
-            "Sorcery // Sorcery",
-            "{B} // {B}{B}{B}{B}",
-            6,
-            "common",
-        );
-        let line = fails("pips", &with_card(11, four));
-        assert!(line.contains("Four x1 (4 pips)"), "{line}");
-    }
-
-    #[test]
-    fn reserved_passes() {
-        passes("reserved", &synthetic_pack());
-    }
-
-    #[test]
-    fn reserved_fails() {
-        let line = fails("reserved", &with_line(12, "reserved", 4));
-        assert!(line.contains("Swamp has 4 of 6 reserved"), "{line}");
-    }
-
-    /// The pack with `key` set to `value` on each of the `cards`.
-    fn with_field(cards: impl IntoIterator<Item = usize>, key: &str, value: Value) -> Value {
-        let mut doc = synthetic_pack();
-        for i in cards {
-            doc["cards"][format!("p{i}")][key] = value.clone();
-        }
-        redigest(&mut doc);
-        doc
+        // Lines 7 and 8 are already at MV 5.
+        passes("curve", &with_field(3..5, "cmc", json!(5.0)));
+        let high = with_field([3, 4, 9], "cmc", json!(7.0));
+        assert!(fails("curve", &high).contains("5 at MV 5 or more"));
     }
 
     #[test]
     fn curve_bounds_two_and_three_apart_and_together() {
-        // MV 2 holds spells 1-3 and 7; MV 3 holds 4-6.
-        let no_two = with_field([1, 2, 3, 7], "cmc", json!(4.0));
-        assert!(fails("curve", &no_two).contains("0 at MV 2 and 3 at MV 3"));
+        // MV 2 holds lines 2 and 5; MV 3 holds 6 and 14.
+        let no_two = with_field([2, 5], "cmc", json!(3.0));
+        assert!(fails("curve", &no_two).contains("0 at MV 2 and 4 at MV 3"));
+        let no_three = with_field([6, 14], "cmc", json!(2.0));
+        assert!(fails("curve", &no_three).contains("4 at MV 2 and 0 at MV 3"));
 
-        let mut few = with_field([3, 5, 6, 7], "cmc", json!(4.0));
-        assert!(fails("curve", &few).contains("2 at MV 2 and 1 at MV 3"));
-        few["cards"]["p3"]["cmc"] = json!(2.0);
-        redigest(&mut few);
-        passes("curve", &few);
-
-        let mut many = with_field(8..11, "cmc", json!(3.0));
+        let mut many = with_field([0, 1, 3, 4, 9, 10], "cmc", json!(3.0));
         passes("curve", &many);
-        many["cards"]["p0"]["cmc"] = json!(2.0);
-        redigest(&mut many);
-        assert!(fails("curve", &many).contains("5 at MV 2 and 6 at MV 3"));
+        set_card(&mut many, [7], "cmc", json!(2.0));
+        assert!(fails("curve", &many).contains("3 at MV 2 and 8 at MV 3"));
+    }
+
+    #[test]
+    fn pips_passes() {
+        passes("pips", &swapped([(0, 22, "Massacre Wurm")]));
+        // The larger face counts, not the sum of both.
+        let split = with_field([0], "mana_cost", json!("{B}{B} // {B}{B}"));
+        passes("pips", &split);
+    }
+
+    #[test]
+    fn pips_fails() {
+        let doc = swapped([(0, 22, "Massacre Wurm"), (3, 25, "Vilis, Broker of Blood")]);
+        let line = fails("pips", &doc);
+        assert!(line.contains("Massacre Wurm x1 (3 pips)"), "{line}");
+        assert!(
+            line.contains("Vilis, Broker of Blood x1 (3 pips)"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn every_coloured_symbol_is_a_pip_and_four_are_too_many() {
+        let mut doc = with_field([0], "mana_cost", json!("{B/G}{2/B}{B/P}"));
+        set_card(&mut doc, [3], "mana_cost", json!("{B}{B}{B}"));
+        assert!(fails("pips", &doc).contains("Alchemist's Gift x1 (3 pips)"));
+
+        let four = with_field([0], "mana_cost", json!("{B} // {B}{B}{B}{B}"));
+        assert!(fails("pips", &four).contains("Alchemist's Gift x1 (4 pips)"));
+    }
+
+    #[test]
+    fn reserved_passes() {
+        passes("reserved", &base());
+    }
+
+    #[test]
+    fn reserved_fails() {
+        let line = fails("reserved", &with_line(11, "reserved", 4));
+        assert!(line.contains("Swamp has 4 of 5 reserved"), "{line}");
+    }
+
+    #[test]
+    fn a_line_without_reserved_has_none_reserved() {
+        let mut doc = base();
+        doc["lines"][11].as_object_mut().unwrap().remove("reserved");
+        redigest(&mut doc);
+        assert!(fails("reserved", &doc).contains("Swamp has 0 of 5 reserved"));
     }
 
     #[test]
     fn a_fourth_rare_fails_rarity() {
-        let line = fails("rarity", &with_field(2..4, "min_rarity", json!("rare")));
-        assert!(line.contains("4 rare or mythic, 1 mythic"), "{line}");
+        let rares = with_field(0..2, "min_rarity", json!("rare"));
+        assert!(fails("rarity", &rares).contains("4 rare or mythic, 0 mythic"));
     }
 
     #[test]
-    fn a_tenth_creature_fails_creatures() {
-        let nine = with_field(7..9, "type_line", json!("Creature"));
-        passes("creatures", &nine);
-        let ten = with_field(7..10, "type_line", json!("Creature"));
-        assert!(fails("creatures", &ten).contains("10 creature spells"));
+    fn a_ninth_creature_passes_creatures() {
+        passes(
+            "creatures",
+            &with_field([0], "type_line", json!("Creature")),
+        );
     }
 
     #[test]
     fn a_sixth_uncommon_is_noted() {
-        let doc = with_field(7..9, "min_rarity", json!("uncommon"));
+        let doc = with_field([0], "min_rarity", json!("uncommon"));
         assert_eq!(
             render(check_pack_value(&doc)),
             (0, "ok\nnote uncommons: 6 uncommons, usually 3-5".into())
@@ -736,20 +756,8 @@ mod tests {
     }
 
     #[test]
-    fn a_line_without_reserved_has_none_reserved() {
-        let mut doc = synthetic_pack();
-        doc["lines"][12].as_object_mut().unwrap().remove("reserved");
-        redigest(&mut doc);
-        assert!(fails("reserved", &doc).contains("Swamp has 0 of 6 reserved"));
-    }
-
-    #[test]
     fn uncommons_outside_three_to_five_is_a_note_not_a_fail() {
-        let mut doc = synthetic_pack();
-        for i in 2..4 {
-            doc["cards"][format!("p{i}")]["min_rarity"] = json!("common");
-        }
-        redigest(&mut doc);
+        let doc = with_field([1, 2, 6], "min_rarity", json!("common"));
         assert_eq!(
             render(check_pack_value(&doc)),
             (0, "ok\nnote uncommons: 2 uncommons, usually 3-5".into())
@@ -758,36 +766,43 @@ mod tests {
 
     #[test]
     fn a_card_without_min_rarity_is_an_input_error() {
-        let mut card = black("Unranked", "Instant", "{1}{B}", 2, "common");
+        let mut doc = base();
+        let (id, mut card) = probe(BASE, "Alchemist's Gift");
         card.as_object_mut().unwrap().remove("min_rarity");
-        card["rarity"] = json!("common");
-        let (code, text) = render(check_pack_value(&with_card(7, card)));
+        swap(&mut doc, 0, (id, card));
+        let (code, text) = render(check_pack_value(&doc));
         assert_eq!(code, 2, "{text}");
         assert!(
-            text.contains("Unranked") && text.contains("min_rarity"),
+            text.contains("Alchemist's Gift") && text.contains("min_rarity"),
             "{text}"
         );
     }
 
     #[test]
     fn a_card_the_rules_cannot_read_is_an_input_error() {
-        let mut no_cost = black("Blank", "Instant", "", 2, "common");
-        no_cost["mana_cost"] = Value::Null;
-        let mut odd = black("Odd", "Instant", "{B}", 1, "common");
-        odd["color_identity"] = json!("[\"Q\"]");
-        for (card, wanted) in [(no_cost, "mana_cost"), (odd, "color_identity")] {
-            let (code, text) = render(check_pack_value(&with_card(7, card)));
+        for (key, value) in [
+            ("mana_cost", Value::Null),
+            ("color_identity", json!("[\"Q\"]")),
+        ] {
+            let (code, text) = render(check_pack_value(&with_field([0], key, value)));
             assert_eq!(code, 2, "{text}");
-            assert!(text.contains(wanted), "{text}");
+            assert!(text.contains(key), "{text}");
         }
-        let (code, text) = render(check_pack_value(&with_card(7, Value::Null)));
-        assert_eq!((code, text.as_str()), (2, "no card object for printing p7"));
+
+        let mut doc = base();
+        let (id, _) = probe(BASE, "Alchemist's Gift");
+        doc["cards"].as_object_mut().unwrap().remove(&id);
+        redigest(&mut doc);
+        assert_eq!(
+            render(check_pack_value(&doc)),
+            (2, format!("no card object for printing {id}"))
+        );
     }
 
     #[test]
     fn an_altered_document_is_refused_before_any_rule() {
-        let mut doc = synthetic_pack();
-        doc["lines"][12]["qty"] = json!(5);
+        let mut doc = base();
+        doc["lines"][11]["qty"] = json!(4);
         assert_eq!(
             render(check_pack_value(&doc)),
             (2, "this is not the saved deck: digest mismatch".into())

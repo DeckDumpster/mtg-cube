@@ -3,6 +3,8 @@
 pub mod digest;
 pub mod mcp;
 pub mod pack;
+#[cfg(test)]
+mod prod;
 
 /// One line of a check's report.
 #[derive(Debug, Clone, PartialEq, Eq)]
