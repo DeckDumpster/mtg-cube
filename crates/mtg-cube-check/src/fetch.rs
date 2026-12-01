@@ -107,8 +107,10 @@ pub fn owned_copies(
 /// The most card ids `get_cards` takes in one call.
 const CARD_BATCH: usize = 500;
 
-/// What limits a search to the copies no deck or binder holds.
-const UNASSIGNED: &str = "is:unassigned";
+/// What limits a search to the owned copies no deck or binder holds. Without a `status:` term
+/// deckdumpster also counts ordered copies, which cannot go into a pack and which `cube-copies`
+/// does not count.
+const UNASSIGNED: &str = "is:unassigned status:owned";
 
 /// Whether a card or `search_cards` row is a land, which no allocation pick may be: the front
 /// face, as `pack` reads it.
@@ -788,7 +790,7 @@ mod tests {
         deck["cards"][&spell]["color_identity"] = json!("[\"G\", \"W\"]");
         let mut shelf = Shelf::stocked(Vec::new());
         shelf.group = vec![deck];
-        let query = "is:unassigned -t:land id<=wbg";
+        let query = "is:unassigned status:owned -t:land id<=wbg";
         shelf.queries.insert(query.to_string(), Vec::new());
         allocation(&shelf, Some(GROUP), None).unwrap();
         assert_eq!(shelf.asked.take(), [query]);

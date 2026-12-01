@@ -19,7 +19,7 @@ const HELP: &str =
   copies --group NAME
                      run cube-copies alone over a deck group
   allocate --group NAME | --plan FILE [--verbose] [--fill]
-                     plan unassigned copies across saved and planned packs
+                     plan owned, unassigned copies across saved and planned packs
   mcp                serve MCP over stdio";
 
 fn main() -> ExitCode {

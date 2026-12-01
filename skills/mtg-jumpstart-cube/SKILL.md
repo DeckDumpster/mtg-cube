@@ -192,9 +192,9 @@ Give every pack you are planning in the one call, so two of them cannot count on
 While the group holds no deck yet, leave `group` out: `check_cube` refuses an empty group.
 
 It prints one line per pack, including whether the 12 picks can meet the creature and curve rules,
-and a `FAIL allocation: ` line for each printing wanted by more packs than it has unassigned
-copies, and for each pick set that cannot meet that shape. Fix every `FAIL` by changing picks, and
-call it again. It does not judge rarity or colour, and takes no lands. `verbose: true` adds the
+and a `FAIL allocation: ` line for each printing wanted by more packs than it has owned,
+unassigned copies, and for each pick set that cannot meet that shape. Fix every `FAIL` by
+changing picks, and call it again. It does not judge rarity or colour, and takes no lands. `verbose: true` adds the
 `reserve` and `shared` lines. A pack with fewer than 12 picks needs `queries` (searches that give
 it a pool); `fill: true` then proves the open slots can be filled, but the cards it counts are not
 your picks, so choose all 12 yourself before saving.
@@ -237,8 +237,8 @@ only it reads `plan`, `verbose` and `fill`. In `pack` mode it prints `ok`, or on
 `FAIL <rule>: <what is wrong>` line per broken rule, plus any `note` lines; with more than one deck
 every line starts `deck <id> <name>: `. `copies` runs `cube-copies` alone, for a partial or test
 group. A `plan` is `{packs: [{name, queries, deck, picks}]}`, every field optional: `queries` are
-searches run over unassigned copies, `deck` loads a saved deck id as the pack, and `picks` are at
-most 12 spell printing ids. A deck or group it cannot fetch or judge is a tool error, never `ok`.
+searches run over owned, unassigned copies, `deck` loads a saved deck id as the pack, and
+`picks` are at most 12 spell printing ids. A deck or group it cannot fetch or judge is a tool error, never `ok`.
 
 Card fields the checker reads and the digest covers: `/name`, `/type_line`, `/mana_cost`, `/cmc`, `/rarity`, `/colors`, `/color_identity`, `/set_code`, `/collector_number`, `/oracle_text`, `/min_rarity`. The rules it reports: `shape`, `lands`, `colour`, `singleton`, `rarity`, `creatures`, `curve`, `pips`, `reserved`, and for the cube `cube-copies`, `cube-singleton` and the `cube-overlap` report.
 
