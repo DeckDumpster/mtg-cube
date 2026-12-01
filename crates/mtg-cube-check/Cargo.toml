@@ -1,0 +1,15 @@
+[package]
+name = "mtg-cube-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "mtg_cube_check"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mtg-cube-check"
+path = "src/main.rs"
