@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::digest::{count, verify_digest};
 use crate::mcp_client::McpClient;
-use crate::pack::{COLOURS, check_pack_value, identity};
+use crate::pack::{COLOURS, check_pack_value, identity, is_land_type};
 
 pub trait Source {
     /// Ids of the decks in `group`, in id order.
@@ -110,12 +110,10 @@ const CARD_BATCH: usize = 500;
 /// What limits a search to the copies no deck or binder holds.
 const UNASSIGNED: &str = "is:unassigned";
 
-/// Whether a card or `search_cards` row is a land, which no allocation pick may be: any face,
-/// where the `pack` rules read only the front one.
+/// Whether a card or `search_cards` row is a land, which no allocation pick may be: the front
+/// face, as `pack` reads it.
 pub(crate) fn is_land(card: &Value) -> bool {
-    card["type_line"]
-        .as_str()
-        .is_some_and(|t| t.contains("Land"))
+    card["type_line"].as_str().is_some_and(is_land_type)
 }
 
 /// What the searches of one allocation have found.
@@ -796,10 +794,10 @@ mod tests {
         assert_eq!(shelf.asked.take(), [query]);
     }
 
-    /// A "Sorcery // Land" card is a spell to `pack`; `allocate` refuses a land on any face,
-    /// so it is no pick of a saved deck either.
+    /// The front face decides what a card is, so a "Sorcery // Land" card is a spell and a
+    /// saved deck keeps it among its picks.
     #[test]
-    fn a_saved_deck_line_with_a_land_face_is_not_a_pick() {
+    fn a_saved_deck_line_with_a_back_land_face_is_a_pick() {
         use crate::recorded::{GROUP, Shelf};
         let mut deck = prod::deck(35);
         let spell = deck["lines"][0]["printing_id"]
@@ -810,7 +808,7 @@ mod tests {
         let mut shelf = Shelf::stocked(Vec::new());
         shelf.group = vec![deck];
         let doc = allocation(&shelf, Some(GROUP), None).unwrap();
-        assert_eq!(doc["packs"][0]["picks"].as_array().unwrap().len(), 11);
+        assert_eq!(doc["packs"][0]["picks"].as_array().unwrap().len(), 12);
     }
 
     #[test]
