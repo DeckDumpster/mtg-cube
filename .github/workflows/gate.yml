@@ -1,4 +1,5 @@
 # Runs the same commands as the gate tier in .spira/testenv.toml; the two are kept in step.
+# The version-bump step is pull-request only: the testenv gate has no base ref to compare with.
 name: Gate
 
 on:
@@ -14,6 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - if: github.event_name == 'pull_request'
+        run: cargo run -q -p xtask -- check-version-bump "origin/${{ github.base_ref }}"

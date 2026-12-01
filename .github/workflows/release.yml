@@ -1,10 +1,17 @@
 # Builds mtg-cube-check for a v* tag and attaches it to the GitHub release.
+# A manual dispatch is a dry run by default: every step runs except creating the release.
 # The pin of a release lands through the queue, not from this workflow.
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and checksum the binaries without creating a GitHub release
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -38,7 +45,10 @@ jobs:
           pattern: mtg-cube-check-*
           merge-multiple: true
       - run: sha256sum mtg-cube-check-* > SHA256SUMS
-      - run: gh release create "$GITHUB_REF_NAME" mtg-cube-check-* SHA256SUMS --generate-notes
+      - run: cat SHA256SUMS
+      # Not `inputs.dry_run == false`: on a tag push it is null, and null == false.
+      - if: github.event_name == 'push' || !inputs.dry_run
+        run: gh release create "$GITHUB_REF_NAME" mtg-cube-check-* SHA256SUMS --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
