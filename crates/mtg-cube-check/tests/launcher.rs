@@ -211,9 +211,9 @@ fn an_unsupported_platform_is_refused_by_name() {
 }
 
 #[test]
-fn the_launcher_as_shipped_refuses_because_nothing_is_pinned() {
+fn a_launcher_with_no_pin_for_its_target_refuses() {
     let f = Fixture::new("unpinned");
-    assert_refused(&f.run(Path::new(LAUNCHER)), "no release is pinned");
+    assert_refused(&f.run(&f.pinned("unpinned")), "no release is pinned");
 }
 
 #[test]

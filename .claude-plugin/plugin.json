@@ -1,6 +1,6 @@
 {
   "name": "mtg-cube",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Build and check a Magic: The Gathering jumpstart cube on deckdumpster",
   "author": {"name": "Ryan Gantt"},
   "repository": "https://github.com/DeckDumpster/mtg-cube",
