@@ -1,0 +1,106 @@
+//! The jumpstart skill against the recorded list of deckdumpster's `/mcp` tools.
+
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+const SKILL: &str = include_str!("../../../skills/mtg-jumpstart-cube/SKILL.md");
+
+/// The section whose bullets read `` - `tool` (`arg`, `arg`): purpose ``.
+const SECTION: &str = "\n## The deckdumpster tools\n";
+
+/// What a tool's name starts with: a backticked token of this form anywhere in the skill is
+/// read as a deckdumpster tool.
+const VERBS: [&str; 11] = [
+    "search",
+    "get",
+    "list",
+    "create",
+    "update",
+    "set",
+    "release",
+    "delete",
+    "query",
+    "collection",
+    "validate",
+];
+
+/// Each tool's input properties.
+#[derive(Deserialize)]
+struct Recorded {
+    tools: BTreeMap<String, Vec<String>>,
+}
+
+fn recorded() -> Recorded {
+    serde_json::from_str(include_str!("fixtures/deckdumpster-tools.json")).unwrap()
+}
+
+/// Backticked tokens of a markdown span.
+fn ticks(s: &str) -> impl Iterator<Item = &str> {
+    s.split('`').skip(1).step_by(2)
+}
+
+fn looks_like_a_tool(token: &str) -> bool {
+    token.split_once('_').is_some_and(|(verb, rest)| {
+        VERBS.contains(&verb)
+            && !rest.is_empty()
+            && rest.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+    })
+}
+
+fn bullets(skill: &str) -> Vec<&str> {
+    let (_, after) = skill
+        .split_once(SECTION)
+        .expect("SKILL.md lacks the deckdumpster tools section");
+    let section = after.split("\n## ").next().unwrap_or(after);
+    section.lines().filter(|l| l.starts_with("- ")).collect()
+}
+
+/// What is wrong with one bullet: its form, its tool, or an argument the tool does not take.
+fn problems(bullet: &str, recorded: &Recorded) -> Vec<String> {
+    let parts = bullet
+        .strip_prefix("- `")
+        .and_then(|rest| rest.split_once("` ("))
+        .and_then(|(tool, rest)| Some((tool, rest.split_once("):")?.0)));
+    let Some((tool, args)) = parts else {
+        return vec![format!("malformed bullet: {bullet}")];
+    };
+    let Some(takes) = recorded.tools.get(tool) else {
+        return vec![format!("deckdumpster has no tool `{tool}`")];
+    };
+    ticks(args)
+        .filter(|arg| !takes.iter().any(|t| t == arg))
+        .map(|arg| format!("`{tool}` takes no argument `{arg}`; it takes {takes:?}"))
+        .collect()
+}
+
+#[test]
+fn the_skill_names_only_deckdumpster_tools_and_arguments_that_exist() {
+    let recorded = recorded();
+
+    // The check reports a tool and an argument that do not exist.
+    let unknown = problems("- `get_nothing` (`id`): x", &recorded);
+    assert_eq!(unknown, ["deckdumpster has no tool `get_nothing`"]);
+    let wrong = problems("- `update_deck` (`id`, `group`): x", &recorded);
+    assert!(
+        wrong.len() == 1 && wrong[0].starts_with("`update_deck` takes no argument `group`"),
+        "{wrong:?}"
+    );
+    assert!(!problems("- `get_deck` takes `id`", &recorded).is_empty());
+
+    let bullets = bullets(SKILL);
+    assert!(!bullets.is_empty(), "the tools section has no bullet");
+    let found: Vec<String> = bullets
+        .iter()
+        .flat_map(|b| problems(b, &recorded))
+        .collect();
+    assert!(found.is_empty(), "{found:#?}");
+
+    let strangers: Vec<&str> = ticks(SKILL)
+        .filter(|t| looks_like_a_tool(t) && !recorded.tools.contains_key(*t))
+        .collect();
+    assert!(
+        strangers.is_empty(),
+        "SKILL.md names tools deckdumpster lacks: {strangers:?}"
+    );
+}

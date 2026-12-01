@@ -88,3 +88,24 @@ pub fn render(result: Result<Vec<Failure>, String>) -> (i32, String) {
     let text: Vec<String> = ok.into_iter().chain(lines).collect();
     (i32::from(failed), text.join("\n"))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::digest::DIGEST_CARD_FIELDS;
+
+    #[test]
+    fn the_skill_lists_exactly_the_digest_card_fields() {
+        let skill = include_str!("../../../skills/mtg-jumpstart-cube/SKILL.md");
+        let line = skill
+            .lines()
+            .find(|l| l.starts_with("Card fields the checker reads"))
+            .expect("SKILL.md lacks the card-field line");
+        let listed: Vec<&str> = line
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter_map(|t| t.strip_prefix('/'))
+            .collect();
+        assert_eq!(listed, DIGEST_CARD_FIELDS.to_vec());
+    }
+}
