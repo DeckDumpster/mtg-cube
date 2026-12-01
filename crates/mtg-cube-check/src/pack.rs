@@ -683,6 +683,66 @@ mod tests {
         assert!(line.contains("Swamp has 4 of 6 reserved"), "{line}");
     }
 
+    /// The pack with `key` set to `value` on each of the `cards`.
+    fn with_field(cards: impl IntoIterator<Item = usize>, key: &str, value: Value) -> Value {
+        let mut doc = synthetic_pack();
+        for i in cards {
+            doc["cards"][format!("p{i}")][key] = value.clone();
+        }
+        redigest(&mut doc);
+        doc
+    }
+
+    #[test]
+    fn curve_bounds_two_and_three_apart_and_together() {
+        // MV 2 holds spells 1-3 and 7; MV 3 holds 4-6.
+        let no_two = with_field([1, 2, 3, 7], "cmc", json!(4.0));
+        assert!(fails("curve", &no_two).contains("0 at MV 2 and 3 at MV 3"));
+
+        let mut few = with_field([3, 5, 6, 7], "cmc", json!(4.0));
+        assert!(fails("curve", &few).contains("2 at MV 2 and 1 at MV 3"));
+        few["cards"]["p3"]["cmc"] = json!(2.0);
+        redigest(&mut few);
+        passes("curve", &few);
+
+        let mut many = with_field(8..11, "cmc", json!(3.0));
+        passes("curve", &many);
+        many["cards"]["p0"]["cmc"] = json!(2.0);
+        redigest(&mut many);
+        assert!(fails("curve", &many).contains("5 at MV 2 and 6 at MV 3"));
+    }
+
+    #[test]
+    fn a_fourth_rare_fails_rarity() {
+        let line = fails("rarity", &with_field(2..4, "min_rarity", json!("rare")));
+        assert!(line.contains("4 rare or mythic, 1 mythic"), "{line}");
+    }
+
+    #[test]
+    fn a_tenth_creature_fails_creatures() {
+        let nine = with_field(7..9, "type_line", json!("Creature"));
+        passes("creatures", &nine);
+        let ten = with_field(7..10, "type_line", json!("Creature"));
+        assert!(fails("creatures", &ten).contains("10 creature spells"));
+    }
+
+    #[test]
+    fn a_sixth_uncommon_is_noted() {
+        let doc = with_field(7..9, "min_rarity", json!("uncommon"));
+        assert_eq!(
+            render(check_pack_value(&doc)),
+            (0, "ok\nnote uncommons: 6 uncommons, usually 3-5".into())
+        );
+    }
+
+    #[test]
+    fn a_line_without_reserved_has_none_reserved() {
+        let mut doc = synthetic_pack();
+        doc["lines"][12].as_object_mut().unwrap().remove("reserved");
+        redigest(&mut doc);
+        assert!(fails("reserved", &doc).contains("Swamp has 0 of 6 reserved"));
+    }
+
     #[test]
     fn uncommons_outside_three_to_five_is_a_note_not_a_fail() {
         let mut doc = synthetic_pack();

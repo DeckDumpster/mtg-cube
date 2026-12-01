@@ -23,7 +23,7 @@ pub const DIGEST_CARD_FIELDS: [&str; 11] = [
     "min_rarity",
 ];
 
-/// The lines of the vector deckdumpster's `tests/test_mcp_digest.py` pins.
+/// The lines of the vector in deckdumpster's `tests/test_mcp_digest.py` (as of sp-49brsa).
 pub const VECTOR_LINES: &str = r#"[{"printing_id":"p-bolt","qty":4,"reserved":3,"zone":"mainboard"},{"printing_id":"p-fire","qty":1,"reserved":0,"zone":"sideboard"}]"#;
 /// The card objects of that vector.
 pub const VECTOR_CARDS: &str = r#"{"p-bolt":{"name":"Lightning Bolt","type_line":"Instant","mana_cost":"{R}","cmc":1.0,"rarity":"common","colors":"[\"R\"]","color_identity":"[\"R\"]","set_code":"lea","collector_number":"161","oracle_text":"Lightning Bolt deals 3 damage to any target.","min_rarity":"common","keywords":[],"tcg_price":"1.25","image_uri":"https://img.test/bolt.jpg"},"p-fire":{"name":"Fire // Ice — Æ","type_line":"Instant // Instant","mana_cost":"{1}{R} // {1}{U}","cmc":4.0,"rarity":"uncommon","colors":"[\"U\", \"R\"]","color_identity":null,"set_code":"apc","collector_number":"128","oracle_text":"Fire deals 2 damage — divided.\n//\nTap target permanent.\nDraw a card.","min_rarity":"uncommon"}}"#;
