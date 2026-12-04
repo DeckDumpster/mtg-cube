@@ -104,6 +104,13 @@ impl McpClient {
         }
     }
 
+    /// The same client with each request allowed `deadline` instead of five seconds: for a
+    /// caller whose requests are larger than the checker's, such as a whole-collection search.
+    pub fn with_deadline(mut self, deadline: Duration) -> McpClient {
+        self.deadline = deadline;
+        self
+    }
+
     /// Calls `tool` and returns its result value. A refusal by the tool, the protocol or HTTP is
     /// an error, and no error holds the token.
     pub fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {

@@ -1,10 +1,19 @@
-//! The jumpstart skill against the recorded list of deckdumpster's `/mcp` tools.
+//! The plugin's skills against the recorded list of deckdumpster's `/mcp` tools.
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-const SKILL: &str = include_str!("../../../skills/mtg-jumpstart-cube/SKILL.md");
+const SKILLS: [(&str, &str); 2] = [
+    (
+        "mtg-jumpstart-cube",
+        include_str!("../../../skills/mtg-jumpstart-cube/SKILL.md"),
+    ),
+    (
+        "mtg-set-cube",
+        include_str!("../../../skills/mtg-set-cube/SKILL.md"),
+    ),
+];
 
 /// The section whose bullets read `` - `tool` (`arg`, `arg`): purpose ``.
 const SECTION: &str = "\n## The deckdumpster tools\n";
@@ -109,19 +118,24 @@ fn the_skill_names_only_deckdumpster_tools_and_arguments_that_exist() {
         );
     }
 
-    let bullets = bullets(SKILL);
-    assert!(!bullets.is_empty(), "the tools section has no bullet");
-    let found: Vec<String> = bullets
-        .iter()
-        .flat_map(|b| problems(b, &recorded))
-        .collect();
-    assert!(found.is_empty(), "{found:#?}");
+    for (name, skill) in SKILLS {
+        let bullets = bullets(skill);
+        assert!(
+            !bullets.is_empty(),
+            "{name}: the tools section has no bullet"
+        );
+        let found: Vec<String> = bullets
+            .iter()
+            .flat_map(|b| problems(b, &recorded))
+            .collect();
+        assert!(found.is_empty(), "{name}: {found:#?}");
 
-    let strangers: Vec<&str> = ticks(SKILL)
-        .filter(|t| looks_like_a_tool(t) && !recorded.tools.contains_key(*t))
-        .collect();
-    assert!(
-        strangers.is_empty(),
-        "SKILL.md names tools deckdumpster lacks: {strangers:?}"
-    );
+        let strangers: Vec<&str> = ticks(skill)
+            .filter(|t| looks_like_a_tool(t) && !recorded.tools.contains_key(*t))
+            .collect();
+        assert!(
+            strangers.is_empty(),
+            "{name}: SKILL.md names tools deckdumpster lacks: {strangers:?}"
+        );
+    }
 }
