@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs mtg-set-cube, release-pinned like mtg-cube-check, through the same launcher: it is
+# downloaded from the release bin/mtg-cube-check-launch pins and checked against its own sha256.
+exec "$(dirname "$0")/mtg-cube-check-launch" --set-cube "$@"

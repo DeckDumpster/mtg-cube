@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/mtg-cube-check", "crates/xtask"]
+members = ["crates/mtg-cube-check", "crates/mtg-set-cube", "crates/xtask"]
 
 [workspace.package]
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 license = "MIT"
 authors = ["Ryan Gantt"]

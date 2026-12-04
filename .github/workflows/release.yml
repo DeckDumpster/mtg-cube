@@ -1,4 +1,4 @@
-# Builds mtg-cube-check for a v* tag and attaches it to the GitHub release.
+# Builds mtg-cube-check and mtg-set-cube for a v* tag and attaches them to the GitHub release.
 # A manual dispatch is a dry run by default: every step runs except creating the release.
 # The pin of a release lands through the queue, not from this workflow.
 name: Release
@@ -28,12 +28,17 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked -p mtg-cube-check --target ${{ matrix.target }}
-      - run: cp target/${{ matrix.target }}/release/mtg-cube-check mtg-cube-check-${{ matrix.target }}
+      - run: cargo build --release --locked -p mtg-cube-check -p mtg-set-cube --target ${{ matrix.target }}
+      - run: |
+          for program in mtg-cube-check mtg-set-cube; do
+            cp "target/${{ matrix.target }}/release/$program" "$program-${{ matrix.target }}"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: mtg-cube-check-${{ matrix.target }}
-          path: mtg-cube-check-${{ matrix.target }}
+          name: binaries-${{ matrix.target }}
+          path: |
+            mtg-cube-check-${{ matrix.target }}
+            mtg-set-cube-${{ matrix.target }}
           if-no-files-found: error
 
   release:
@@ -42,13 +47,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: mtg-cube-check-*
+          pattern: binaries-*
           merge-multiple: true
-      - run: sha256sum mtg-cube-check-* > SHA256SUMS
+      - run: sha256sum mtg-cube-check-* mtg-set-cube-* > SHA256SUMS
       - run: cat SHA256SUMS
       # Not `inputs.dry_run == false`: on a tag push it is null, and null == false.
       - if: github.event_name == 'push' || !inputs.dry_run
-        run: gh release create "$GITHUB_REF_NAME" mtg-cube-check-* SHA256SUMS --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" mtg-cube-check-* mtg-set-cube-* SHA256SUMS --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -1,0 +1,526 @@
+//! mtg-set-cube — build a set cube (2× each common and uncommon, 1× each rare and mythic, no
+//! basics) out of the deckdumpster collection plus a buy list.
+//!
+//!     mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--set-printings-only] [--reserve]
+//!     mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME...]
+//!     mtg-set-cube receive SET
+//!     mtg-set-cube cart tcgplayer|ck DIR
+//!     mtg-set-cube bookmarklet
+//!
+//! The loop: `plan --reserve` → `cart` → check out → `record` → (mail arrives) `receive` →
+//! `plan --reserve`. `cart tcgplayer` opens Mass Entry links with the list filled in; `cart ck`
+//! copies the list and opens Card Kingdom's Deck Builder to paste it into. Checking out is
+//! always done by hand.
+//!
+//! Mass Entry adds a whole list or none of it, so one line it cannot match refuses every line.
+//! `bookmarklet` prints crates/mtg-set-cube/tcgplayer/mass-entry.js as a bookmark: clicked on a Mass Entry page, it
+//! sends the list in batches, drops the lines TCGplayer names as bad, halves a batch whose error
+//! names none, and lists what it could not add.
+//!
+//! `plan` reads the set and the collection and writes DIR (default ./cubes/SET):
+//!   buylist.json        every card: need, what the cube holds, free copies, on order, elsewhere, buy
+//!   tcgplayer.txt       TCGplayer Mass Entry text (`2 Abbey Griffin [ISD]`)
+//!   tcgplayer-urls.txt  the same as Mass Entry links, split so no link is too long
+//!   cardkingdom.txt     Card Kingdom deck-builder text (`2 Abbey Griffin`)
+//!   elsewhere.txt       cards other decks hold, which you could move instead of buying
+//! With --reserve it also makes the group and deck "<Set name> Cube" and points the deck at every
+//! copy the cube can hold now, so the jumpstart cube cannot take them. Rerun it any time: the deck
+//! keeps the copies it holds, and the buy list shrinks as copies arrive.
+//!
+//! `record` adds the buy list's copies to the collection once the order is placed — status
+//! `ordered` by default, so the next `plan` counts them and does not buy them twice. Recording one
+//! store's half of a split order: `--only` with the names (or a file of names, `@FILE`).
+//! `receive` turns the set's ordered copies to owned; then `plan --reserve` puts them in the deck.
+//!
+//! It signs in to deckdumpster as Claude Code does (the sign-in Claude Code holds, never refreshed
+//! here), so make any deckdumpster call in Claude Code first if the token has expired.
+
+use std::path::{Path, PathBuf};
+
+use std::time::Duration;
+
+use mtg_cube_check::mcp_client::McpClient as Mcp;
+use mtg_cube_check::site::{self, SITE};
+use mtg_set_cube::{self as set_cube, Counts, Line, MAX_URL};
+use serde_json::{Value, json};
+
+/// A session with deckdumpster. A whole-collection search page or a few hundred deck lines can
+/// take longer than the checker's five seconds.
+fn open() -> Result<Mcp, String> {
+    Ok(Mcp::new(SITE, site::claude_token()?).with_deadline(Duration::from_secs(120)))
+}
+
+fn set_name(m: &mut Mcp, set: &str) -> Result<String, String> {
+    let r = m.call(
+        "search_cards",
+        json!({"q": format!("s:{set} is:unowned"), "limit": 1}),
+    )?;
+    let r = if r["results"].as_array().is_some_and(|a| !a.is_empty()) {
+        r
+    } else {
+        m.call("search_cards", json!({"q": format!("s:{set}"), "limit": 1}))?
+    };
+    r["results"][0]["set_name"]
+        .as_str()
+        .map(String::from)
+        .ok_or(format!("no cards in set {set:?}"))
+}
+
+fn money(v: f64) -> String {
+    format!("${v:.2}")
+}
+
+fn plan(args: &[String]) -> Result<(), String> {
+    let mut set = None;
+    let mut out = None;
+    let mut counts = Counts {
+        common: 2,
+        uncommon: 2,
+        rare: 1,
+        mythic: 1,
+    };
+    let mut any_printing = true;
+    let mut do_reserve = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a directory")?)),
+            "--counts" => {
+                let v: Vec<u32> = it
+                    .next()
+                    .ok_or("--counts needs C,U,R,M")?
+                    .split(',')
+                    .map(|x| x.trim().parse().map_err(|_| format!("bad count {x:?}")))
+                    .collect::<Result<_, _>>()?;
+                let [c, u, r, mm] = v[..] else {
+                    return Err("--counts needs four numbers: C,U,R,M".into());
+                };
+                counts = Counts {
+                    common: c,
+                    uncommon: u,
+                    rare: r,
+                    mythic: mm,
+                };
+            }
+            "--set-printings-only" => any_printing = false,
+            "--reserve" => do_reserve = true,
+            s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
+            s => set = Some(s.to_lowercase()),
+        }
+    }
+    let set = set.ok_or("plan needs a set code, e.g. isd")?;
+    let out = out.unwrap_or_else(|| PathBuf::from("cubes").join(&set));
+
+    let mut m = open()?;
+    let name = set_name(&mut m, &set)?;
+    let cube = format!("{name} Cube");
+    eprintln!("{name} ({}) → deck and group {cube:?}", set.to_uppercase());
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let lines = set_cube::plan(
+        &mut m,
+        &set,
+        &counts,
+        &cube,
+        any_printing,
+        |what, i, n, card| {
+            if tty {
+                eprint!("\r\x1b[K{what} {i}/{n}: {card}");
+            } else if i == n {
+                eprintln!("{what}: {n}");
+            }
+        },
+    )?;
+    if tty {
+        eprint!("\r\x1b[K");
+    }
+
+    if do_reserve {
+        let deck_id = set_cube::ensure_cube_deck(&mut m, &cube, &cube, &name)?;
+        let n = set_cube::reserve(&mut m, deck_id, &lines)?;
+        eprintln!("deck {deck_id} {cube:?} now holds {n} copies");
+    }
+
+    write_outputs(&out, &lines)?;
+    summary(&lines, &out, do_reserve);
+    Ok(())
+}
+
+fn write_outputs(out: &Path, lines: &[Line]) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    let w = |f: &str, s: String| std::fs::write(out.join(f), s).map_err(|e| format!("{f}: {e}"));
+    let all: Vec<Value> = lines.iter().map(Line::to_json).collect();
+    w(
+        "buylist.json",
+        serde_json::to_string_pretty(&json!({"cards": all})).unwrap() + "\n",
+    )?;
+    w("tcgplayer.txt", set_cube::tcgplayer_text(lines))?;
+    w(
+        "tcgplayer-urls.txt",
+        set_cube::tcgplayer_urls(lines, MAX_URL).join("\n") + "\n",
+    )?;
+    w("cardkingdom.txt", set_cube::ck_text(lines))?;
+    let mut else_txt = String::new();
+    for l in lines
+        .iter()
+        .filter(|l| l.buy() > 0 && !l.elsewhere.is_empty())
+    {
+        let decks: Vec<String> = l
+            .elsewhere
+            .iter()
+            .map(|h| {
+                format!(
+                    "{} ({} {}{})",
+                    h.deck.as_deref().unwrap_or("?"),
+                    h.set,
+                    h.number,
+                    if h.finish == "nonfoil" {
+                        String::new()
+                    } else {
+                        format!(", {}", h.finish)
+                    }
+                )
+            })
+            .collect();
+        else_txt.push_str(&format!(
+            "{} — buying {}; held by {}\n",
+            l.name,
+            l.buy(),
+            decks.join(", ")
+        ));
+    }
+    w("elsewhere.txt", else_txt)
+}
+
+fn summary(lines: &[Line], out: &Path, reserved: bool) {
+    // Only the TCGplayer market price is totalled. deckdumpster's ck_price is not Card Kingdom's
+    // retail price (commons read $0.01, which CK never sells at); it looks like a buylist price
+    // where one exists. The Card Kingdom cart is the real CK total.
+    let mut by: Vec<(&str, u32, u32, u32, u32, f64)> = Vec::new();
+    for r in ["common", "uncommon", "rare", "mythic"] {
+        let ls: Vec<&Line> = lines.iter().filter(|l| l.rarity == r).collect();
+        if ls.is_empty() {
+            continue;
+        }
+        let need = ls.iter().map(|l| l.need).sum();
+        let have = ls.iter().map(|l| l.reservable()).sum();
+        let ord = ls.iter().map(|l| l.ordered.min(l.need)).sum();
+        let buy = ls.iter().map(|l| l.buy()).sum();
+        let tcg = ls
+            .iter()
+            .map(|l| l.buy() as f64 * l.tcg_price.unwrap_or(0.0))
+            .sum();
+        by.push((r, need, have, ord, buy, tcg));
+    }
+    println!(
+        "{:<9} {:>5} {:>5} {:>8} {:>5} {:>10}",
+        "rarity", "need", "have", "ordered", "buy", "TCG mkt"
+    );
+    let mut t = (0, 0, 0, 0, 0.0);
+    for (r, n, h, o, b, tc) in &by {
+        println!("{r:<9} {n:>5} {h:>5} {o:>8} {b:>5} {:>10}", money(*tc));
+        t = (t.0 + n, t.1 + h, t.2 + o, t.3 + b, t.4 + tc);
+    }
+    println!(
+        "{:<9} {:>5} {:>5} {:>8} {:>5} {:>10}",
+        "total",
+        t.0,
+        t.1,
+        t.2,
+        t.3,
+        money(t.4)
+    );
+    let unpriced = lines
+        .iter()
+        .filter(|l| l.buy() > 0 && l.tcg_price.is_none())
+        .count();
+    if unpriced > 0 {
+        println!("{unpriced} cards to buy have no TCGplayer price; the total leaves them out");
+    }
+    let elsewhere: u32 = lines
+        .iter()
+        .filter(|l| l.buy() > 0)
+        .map(|l| l.elsewhere.iter().map(|h| h.qty).sum::<u32>().min(l.buy()))
+        .sum();
+    if elsewhere > 0 {
+        println!("{elsewhere} of the copies to buy are held by other decks (elsewhere.txt)");
+    }
+    let mut dear: Vec<&Line> = lines.iter().filter(|l| l.buy() > 0).collect();
+    dear.sort_by(|a, b| {
+        b.tcg_price
+            .unwrap_or(0.0)
+            .total_cmp(&a.tcg_price.unwrap_or(0.0))
+    });
+    println!("dearest to buy:");
+    for l in dear.iter().take(8) {
+        println!(
+            "  {} × {} ({}) {}",
+            l.buy(),
+            l.name,
+            l.rarity,
+            l.tcg_price.map(money).unwrap_or("—".into())
+        );
+    }
+    if !reserved {
+        println!(
+            "(not reserved: rerun with --reserve to put the copies you have into the cube deck)"
+        );
+    }
+    println!("→ {}", out.display());
+}
+
+fn read_names(args: &[String]) -> Result<Vec<String>, String> {
+    let mut v = Vec::new();
+    for a in args {
+        if let Some(f) = a.strip_prefix('@') {
+            let t = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+            for l in t.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                // Accept the export formats back: "2 Abbey Griffin [ISD]".
+                let l = l
+                    .split_once(' ')
+                    .filter(|(q, _)| q.parse::<u32>().is_ok())
+                    .map_or(l, |(_, r)| r);
+                let l = l.split(" [").next().unwrap_or(l);
+                v.push(l.to_lowercase());
+            }
+        } else {
+            v.push(a.to_lowercase());
+        }
+    }
+    Ok(v)
+}
+
+fn record(args: &[String]) -> Result<(), String> {
+    let mut file = None;
+    let mut status = "ordered".to_string();
+    let mut only: Vec<String> = Vec::new();
+    let mut dry = false;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--status" => status = it.next().ok_or("--status needs ordered or owned")?.clone(),
+            "--only" => only.extend(it.by_ref().cloned()),
+            "--dry-run" => dry = true,
+            s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
+            s => file = Some(s.to_string()),
+        }
+    }
+    if status != "ordered" && status != "owned" {
+        return Err("--status is ordered or owned".into());
+    }
+    let only = read_names(&only)?;
+    let file = file.ok_or("record needs the buylist.json plan wrote")?;
+    let v: Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?)
+            .map_err(|e| format!("{file}: {e}"))?;
+    let rows: Vec<&Value> = v["cards"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["buy"].as_u64().unwrap_or(0) > 0)
+        .filter(|c| {
+            let n = c["name"].as_str().unwrap_or_default().to_lowercase();
+            let front = n.split(" // ").next().unwrap_or(&n).to_string();
+            only.is_empty() || only.contains(&n) || only.contains(&front)
+        })
+        .collect();
+    if !only.is_empty() && rows.len() < only.len() {
+        eprintln!(
+            "note: {} names given, {} match a card still to buy",
+            only.len(),
+            rows.len()
+        );
+    }
+    let total: u64 = rows.iter().map(|c| c["buy"].as_u64().unwrap()).sum();
+    println!(
+        "{} {total} copies of {} cards",
+        if dry { "would record" } else { "recording" },
+        rows.len()
+    );
+    if dry {
+        for c in &rows {
+            println!("  {} {}", c["buy"], c["name"].as_str().unwrap_or_default());
+        }
+        return Ok(());
+    }
+    let mut m = open()?;
+    for c in rows {
+        let name = c["name"].as_str().unwrap_or_default();
+        let added = m.call(
+            "add_copy",
+            json!({"printing_id": c["printing_id"], "qty": c["buy"], "finish": "nonfoil"}),
+        )?;
+        let ids: Vec<i64> = added["copy_ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .collect();
+        if status == "ordered" {
+            for id in &ids {
+                m.call(
+                    "set_copy_status",
+                    json!({"copy_id": id, "status": "ordered"}),
+                )?;
+            }
+        }
+        println!("  {} {name} → {status} {ids:?}", c["buy"]);
+    }
+    Ok(())
+}
+
+fn receive(args: &[String]) -> Result<(), String> {
+    let [set] = args else {
+        return Err("receive needs a set code".into());
+    };
+    let mut m = open()?;
+    let rows = set_cube::search_all(&mut m, &format!("s:{set} status:ordered"))?;
+    let mut ids: Vec<String> = rows
+        .iter()
+        .filter_map(|r| r["printing_id"].as_str().map(String::from))
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let mut n = 0;
+    for pid in ids {
+        let card = m.call("get_card", json!({"printing_id": pid}))?;
+        let name = card["name"]
+            .as_str()
+            .or(card["card"]["name"].as_str())
+            .unwrap_or("?")
+            .to_string();
+        let copies = card["copies"]
+            .as_array()
+            .or(card["card"]["copies"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        for c in copies
+            .iter()
+            .filter(|c| c["status"].as_str() == Some("ordered"))
+        {
+            let id = c["copy_id"].as_i64().ok_or("copy without copy_id")?;
+            m.call("set_copy_status", json!({"copy_id": id, "status": "owned"}))?;
+            println!("  {name} copy {id} → owned");
+            n += 1;
+        }
+    }
+    println!("{n} copies received; run `plan {set} --reserve` to put them in the cube deck");
+    Ok(())
+}
+
+/// Fill a store's cart from what `plan` wrote. Neither store takes an order from a link: this
+/// gets the list onto the page, and the checkout stays the buyer's.
+fn cart(args: &[String]) -> Result<(), String> {
+    let [store, dir] = args else {
+        return Err("cart needs a store (tcgplayer or ck) and the plan's directory".into());
+    };
+    let dir = PathBuf::from(dir);
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).map_err(|e| format!("{f}: {e}"));
+    let open = |url: &str| -> Result<(), String> {
+        let ok = std::process::Command::new(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        })
+        .arg(url)
+        .status()
+        .map_err(|e| e.to_string())?
+        .success();
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("could not open {url}"))
+        }
+    };
+    match store.as_str() {
+        "tcgplayer" => {
+            // Each link opens Mass Entry with its share of the list filled in; "Add to Cart" on
+            // each page adds it. Several links because one link has a length limit.
+            let urls: Vec<String> = read("tcgplayer-urls.txt")?
+                .lines()
+                .filter(|l| !l.is_empty())
+                .map(String::from)
+                .collect();
+            for (i, u) in urls.iter().enumerate() {
+                open(u)?;
+                println!("opened Mass Entry {}/{}", i + 1, urls.len());
+            }
+            println!(
+                "on each page: click the Batched Mass Entry bookmarklet (`mtg-set-cube bookmarklet`),"
+            );
+            println!("then Add to Cart. Without it one bad line refuses the whole list.");
+            println!(
+                "then run the cart's Cart Optimizer: Mass Entry picks listings, not the cheapest order."
+            );
+        }
+        "ck" | "cardkingdom" => {
+            let text = read("cardkingdom.txt")?;
+            let mut pb = std::process::Command::new("pbcopy")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("pbcopy: {e}"))?;
+            std::io::Write::write_all(pb.stdin.as_mut().unwrap(), text.as_bytes())
+                .map_err(|e| e.to_string())?;
+            pb.wait().map_err(|e| e.to_string())?;
+            open("https://www.cardkingdom.com/builder")?;
+            println!(
+                "{} lines copied; paste them into Deck Builder, search, then Add Items to Cart",
+                text.lines().count()
+            );
+        }
+        s => return Err(format!("unknown store {s:?}: tcgplayer or ck")),
+    }
+    Ok(())
+}
+
+/// `tcgplayer/mass-entry.js` as a `javascript:` URL, to save as a bookmark.
+fn bookmarklet() -> Result<(), String> {
+    const JS: &str = include_str!("../tcgplayer/mass-entry.js");
+    // Comments go: in a javascript: URL a `//` comment would swallow the rest of the line,
+    // and percent-encoding keeps the newlines that end them.
+    let code: String = JS
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut url = String::from("javascript:");
+    for b in code.bytes() {
+        match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b'('
+            | b')'
+            | b'*'
+            | b'!' => url.push(b as char),
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    println!("{url}");
+    eprintln!("make a bookmark named \"Batched Mass Entry\" with the line above as its URL");
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let r = match args.split_first() {
+        Some((c, _)) if c == "bookmarklet" => bookmarklet(),
+        Some((c, rest)) if c == "plan" => plan(rest),
+        Some((c, rest)) if c == "cart" => cart(rest),
+        Some((c, rest)) if c == "record" => record(rest),
+        Some((c, rest)) if c == "receive" => receive(rest),
+        _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--set-printings-only] [--reserve]\n       \
+                  mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
+                  mtg-set-cube receive SET\n       \
+                  mtg-set-cube cart tcgplayer|ck DIR\n       \
+                  mtg-set-cube bookmarklet"
+            .into()),
+    };
+    if let Err(e) = r {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}

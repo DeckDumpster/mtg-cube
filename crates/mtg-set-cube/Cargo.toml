@@ -1,0 +1,20 @@
+[package]
+name = "mtg-set-cube"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "A set cube (every card of one set at a count per rarity) from the deckdumpster collection, plus a buy list and store carts"
+
+[lib]
+name = "mtg_set_cube"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mtg-set-cube"
+path = "src/main.rs"
+
+[dependencies]
+mtg-cube-check = { path = "../mtg-cube-check" }
+serde_json.workspace = true
