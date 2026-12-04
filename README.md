@@ -53,7 +53,8 @@ Code through planning, reserving, filling a cart and recording the order.
     bin/mtg-set-cube receive SET
     bin/mtg-set-cube bookmarklet
 
-`bin/mtg-set-cube` builds the command from this source on first use (it needs `cargo`) and runs it.
+`bin/mtg-set-cube` runs the release-pinned binary through `bin/mtg-cube-check-launch`, as the
+checker runs: it is downloaded on first use and checked against the sha256 pinned there.
 Copies that other decks hold, or that sit in binders, never count toward the cube. `elsewhere.txt`
 lists them so you can decide whether to move any.
 
@@ -67,9 +68,10 @@ for measuring links.
 
 ## Releasing
 
-1. Tag `v<version>` and push the tag; `release.yml` publishes both binaries and a `SHA256SUMS`.
+1. Tag `v<version>` and push the tag; `release.yml` builds `mtg-cube-check` and `mtg-set-cube`
+   for both targets and publishes the four binaries and a `SHA256SUMS`.
    (Dispatching `release.yml` by hand is a dry run unless you clear `dry_run`.)
-2. When the release is up, run `cargo run -p xtask -- pin-release <version>` to pin it in the
-   launcher, then bump the version in `.claude-plugin/plugin.json` and `Cargo.toml` and refresh
+2. When the release is up, run `cargo run -p xtask -- pin-release <version>` to pin both programs
+   in the launcher, then bump the version in `.claude-plugin/plugin.json` and `Cargo.toml` and refresh
    `Cargo.lock` (`cargo update --workspace`): `release.yml` builds with `--locked`.
 3. Land that through the queue.

@@ -213,7 +213,10 @@ fn an_unsupported_platform_is_refused_by_name() {
 #[test]
 fn a_launcher_with_no_pin_for_its_target_refuses() {
     let f = Fixture::new("unpinned");
-    assert_refused(&f.run(&f.pinned("unpinned")), "no release is pinned");
+    assert_refused(
+        &f.run(&f.pinned("unpinned")),
+        "no release of mtg-cube-check is pinned",
+    );
 }
 
 #[test]
@@ -266,4 +269,87 @@ fn the_default_release_base_is_the_github_releases_of_this_repo() {
             "cannot download https://github.com/DeckDumpster/mtg-cube/releases/download/v9.9.9/mtg-cube-check-{TARGET}"
         ),
     );
+}
+
+/// A launcher copy pinned to release 9.9.9 with `checker` for mtg-cube-check and `set_cube` for
+/// mtg-set-cube, both on the stubbed Linux target.
+fn pinned_both(f: &Fixture, checker: &str, set_cube: &str) -> PathBuf {
+    let path = f.pinned(checker);
+    let var = format!("SET_CUBE_SHA256_{}=", TARGET.replace('-', "_"));
+    let text: String = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            if line.starts_with(&var) {
+                format!("{var}\"{set_cube}\"\n")
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    assert!(
+        text.contains(&format!("{var}\"{set_cube}\"")),
+        "no {var} line"
+    );
+    fs::write(&path, text).unwrap();
+    path
+}
+
+#[test]
+fn set_cube_runs_its_own_asset_against_its_own_pin() {
+    let f = Fixture::new("set-cube");
+    let asset = f.0.join(format!("rel/v9.9.9/mtg-set-cube-{TARGET}"));
+    executable(&asset, "echo \"fake-set-cube $*\"");
+    let sum = sh(
+        "if command -v sha256sum >/dev/null 2>&1; then sha256sum \"$1\"; else shasum -a 256 \"$1\"; fi",
+        &[&asset],
+    );
+    let sum = sum.split_whitespace().next().unwrap().to_string();
+    let launcher = pinned_both(&f, &f.good_pin(), &sum);
+
+    let path = std::env::var("PATH").unwrap();
+    let out = clean_sh()
+        .arg(&launcher)
+        .args(["--set-cube", "plan", "isd"])
+        .env("PATH", format!("{}:{path}", f.0.join("stub").display()))
+        .env("CLAUDE_PLUGIN_DATA", f.cache())
+        .env("MTG_CUBE_CHECK_RELEASE_BASE", f.release_base())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(text(&out.stdout), "fake-set-cube plan isd\n");
+    assert!(
+        f.cache()
+            .join(format!("mtg-set-cube-9.9.9-{TARGET}"))
+            .is_file()
+    );
+
+    // The checker's pin does not admit the set cube's asset.
+    let crossed = pinned_both(&f, &f.good_pin(), &f.good_pin());
+    let _ = fs::remove_file(f.cache().join(format!("mtg-set-cube-9.9.9-{TARGET}")));
+    let out = clean_sh()
+        .arg(&crossed)
+        .arg("--set-cube")
+        .env("PATH", format!("{}:{path}", f.0.join("stub").display()))
+        .env("CLAUDE_PLUGIN_DATA", f.cache())
+        .env("MTG_CUBE_CHECK_RELEASE_BASE", f.release_base())
+        .output()
+        .unwrap();
+    assert_refused(&out, "checksum mismatch");
+}
+
+#[test]
+fn set_cube_refuses_while_no_release_of_it_is_pinned() {
+    let f = Fixture::new("set-cube-unpinned");
+    let launcher = pinned_both(&f, &f.good_pin(), "unpinned");
+    let path = std::env::var("PATH").unwrap();
+    let out = clean_sh()
+        .arg(&launcher)
+        .arg("--set-cube")
+        .env("PATH", format!("{}:{path}", f.0.join("stub").display()))
+        .env("CLAUDE_PLUGIN_DATA", f.cache())
+        .env("MTG_CUBE_CHECK_RELEASE_BASE", f.release_base())
+        .output()
+        .unwrap();
+    assert_refused(&out, "no release of mtg-set-cube is pinned");
 }

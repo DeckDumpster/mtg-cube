@@ -41,3 +41,17 @@ fn the_launcher_is_executable() {
     let meta = fs::metadata(format!("{ROOT}/bin/mtg-cube-check-launch")).unwrap();
     assert_eq!(meta.permissions().mode() & 0o111, 0o111);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_set_cube_wrapper_is_executable_and_goes_through_the_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = format!("{ROOT}/bin/mtg-set-cube");
+    let meta = fs::metadata(&path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o111, 0o111);
+    let body = fs::read_to_string(&path).unwrap();
+    assert!(
+        body.contains("mtg-cube-check-launch\" --set-cube \"$@\""),
+        "{body}"
+    );
+}

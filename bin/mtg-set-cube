@@ -1,14 +1,4 @@
 #!/bin/sh
-# Runs mtg-set-cube from this plugin's own source: builds it on first use (and again when the
-# plugin updates), caches the build, and execs it with this script's arguments. Needs cargo
-# (rustup installs the toolchain rust-toolchain.toml names). Unlike mtg-cube-check it has no
-# pinned release: it is run by hand, never as an MCP server, so a build on first use is fine.
-set -eu
-root=$(cd "$(dirname "$0")/.." && pwd)
-target=${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-${HOME:?HOME is not set}/.cache}/mtg-set-cube}/target
-command -v cargo >/dev/null 2>&1 || {
-    echo "mtg-set-cube: needs cargo; install Rust with rustup (https://rustup.rs)" >&2
-    exit 1
-}
-(cd "$root" && cargo build -q --release --locked -p mtg-set-cube --target-dir "$target") >&2
-exec "$target/release/mtg-set-cube" "$@"
+# Runs mtg-set-cube, release-pinned like mtg-cube-check, through the same launcher: it is
+# downloaded from the release bin/mtg-cube-check-launch pins and checked against its own sha256.
+exec "$(dirname "$0")/mtg-cube-check-launch" --set-cube "$@"

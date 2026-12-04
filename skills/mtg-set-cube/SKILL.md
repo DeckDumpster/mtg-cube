@@ -17,8 +17,10 @@ The command ships with this plugin as `bin/mtg-set-cube`, two directories above 
 
     "${CLAUDE_PLUGIN_ROOT}/bin/mtg-set-cube" <subcommand> …
 
-It builds itself from the plugin's source on first use (it needs `cargo`), then runs. It signs in
-as Claude Code's deckdumpster connection. If it says the token has expired, make any deckdumpster
+It runs the release-pinned binary, as the checker does: the plugin's launcher downloads it on
+first use and checks it against the sha256 the plugin pins. If it says no release of mtg-set-cube
+is pinned yet, the installed plugin predates its first release: tell the user to update the
+plugin. It signs in as Claude Code's deckdumpster connection. If it says the token has expired, make any deckdumpster
 call (`collection_summary` is the cheapest) and run it again.
 
 | Subcommand | Does |

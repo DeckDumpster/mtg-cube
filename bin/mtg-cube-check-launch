@@ -1,12 +1,16 @@
 #!/bin/sh
-# Runs the release-pinned mtg-cube-check: downloads it on first use, verifies it against the
-# sha256 pinned below, caches it and execs it with this script's arguments. stdout belongs to the
-# program (MCP stdio), so everything here goes to stderr.
+# Runs a release-pinned program of this plugin: downloads it on first use, verifies it against
+# the sha256 pinned below, caches it and execs it with this script's arguments. The program is
+# mtg-cube-check, or mtg-set-cube when the first argument is `--set-cube` (bin/mtg-set-cube
+# passes it). stdout belongs to the program (MCP stdio), so everything here goes to stderr.
 #
-# The three lines below are pinned per release; keep their NAME="value" form.
+# The five lines below are pinned per release; keep their NAME="value" form. Both programs come
+# from the one release VERSION names.
 VERSION="0.1.10"
 SHA256_aarch64_apple_darwin="7bdd81777d0ea5b4c799a605f8a7c15dfb00e5737c07751c716dc3495dae9b84"
 SHA256_x86_64_unknown_linux_gnu="5830ae363a21940192b4efcc5b0b8ba4ef5ebdb14ae701429990fb9233a06c77"
+SET_CUBE_SHA256_aarch64_apple_darwin="unpinned"
+SET_CUBE_SHA256_x86_64_unknown_linux_gnu="unpinned"
 
 set -eu
 
@@ -15,13 +19,20 @@ die() {
     exit 1
 }
 
+program=mtg-cube-check
+if [ "${1-}" = --set-cube ]; then
+    program=mtg-set-cube
+    shift
+fi
+
 case "$(uname -s)/$(uname -m)" in
-    Darwin/arm64) target=aarch64-apple-darwin; want=$SHA256_aarch64_apple_darwin ;;
-    Linux/x86_64) target=x86_64-unknown-linux-gnu; want=$SHA256_x86_64_unknown_linux_gnu ;;
+    Darwin/arm64) target=aarch64-apple-darwin; want=$SHA256_aarch64_apple_darwin; set_cube=$SET_CUBE_SHA256_aarch64_apple_darwin ;;
+    Linux/x86_64) target=x86_64-unknown-linux-gnu; want=$SHA256_x86_64_unknown_linux_gnu; set_cube=$SET_CUBE_SHA256_x86_64_unknown_linux_gnu ;;
     *) die "unsupported platform $(uname -s)/$(uname -m): releases exist for aarch64-apple-darwin and x86_64-unknown-linux-gnu" ;;
 esac
+[ "$program" = mtg-cube-check ] || want=$set_cube
 
-[ "$want" != unpinned ] || die "no release is pinned in this plugin yet ($target)"
+[ "$want" != unpinned ] || die "no release of $program is pinned in this plugin yet ($target)"
 
 sha256() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -33,13 +44,13 @@ sha256() {
 
 base=${MTG_CUBE_CHECK_RELEASE_BASE:-https://github.com/DeckDumpster/mtg-cube/releases/download}
 cache=${CLAUDE_PLUGIN_DATA:-${XDG_CACHE_HOME:-${HOME:?HOME is not set}/.cache}/mtg-cube-check}
-bin="$cache/mtg-cube-check-$VERSION-$target"
+bin="$cache/$program-$VERSION-$target"
 
 if [ ! -f "$bin" ]; then
     mkdir -p "$cache"
     tmp=$(mktemp "$cache/download.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
-    url="$base/v$VERSION/mtg-cube-check-$target"
+    url="$base/v$VERSION/$program-$target"
     printf 'mtg-cube-check-launch: downloading %s\n' "$url" >&2
     curl -fsSL -o "$tmp" "$url" || die "cannot download $url"
     got=$(sha256 "$tmp")

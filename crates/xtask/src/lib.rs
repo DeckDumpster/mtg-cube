@@ -2,9 +2,15 @@
 
 use serde_json::Value;
 
-/// The launcher targets, as release asset suffixes. Each has a `SHA256_<target>=` line in
-/// `bin/mtg-cube-check-launch`, spelled with `_` for `-`.
+/// The launcher targets, as release asset suffixes. Each program has a `<prefix><target>=` line
+/// per target in `bin/mtg-cube-check-launch`, the target spelled with `_` for `-`.
 const TARGETS: [&str; 2] = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"];
+
+/// The programs a release ships, as the pin prefix and the release asset name before `-<target>`.
+const PROGRAMS: [(&str, &str); 2] = [
+    ("SHA256_", "mtg-cube-check"),
+    ("SET_CUBE_SHA256_", "mtg-set-cube"),
+];
 
 /// The paths an installed plugin is updated for: each is a file, or a directory of such files.
 const PLUGIN_PATHS: [&str; 4] = ["crates", "skills", "bin", ".mcp.json"];
@@ -51,18 +57,21 @@ fn sum_of<'a>(sha256sums: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// `launcher` pinned to release `version` (`1.2.3` or `v1.2.3`) with the checksums of
-/// `sha256sums`: its `VERSION=` and two `SHA256_` lines are rewritten and nothing else.
+/// `sha256sums`: its `VERSION=` line and each program's target lines are rewritten and nothing
+/// else.
 pub fn pin(launcher: &str, version: &str, sha256sums: &str) -> Result<String, String> {
     let version = version.strip_prefix('v').unwrap_or(version);
     if version.is_empty() {
         return Err("empty version".to_string());
     }
     let mut pins = vec![("VERSION=".to_string(), version)];
-    for target in TARGETS {
-        let name = format!("mtg-cube-check-{target}");
-        let sum = sum_of(sha256sums, &name)
-            .ok_or_else(|| format!("SHA256SUMS of v{version} has no entry for {name}"))?;
-        pins.push((format!("SHA256_{}=", target.replace('-', "_")), sum));
+    for (prefix, program) in PROGRAMS {
+        for target in TARGETS {
+            let name = format!("{program}-{target}");
+            let sum = sum_of(sha256sums, &name)
+                .ok_or_else(|| format!("SHA256SUMS of v{version} has no entry for {name}"))?;
+            pins.push((format!("{prefix}{}=", target.replace('-', "_")), sum));
+        }
     }
 
     let mut text = launcher.to_string();
@@ -124,21 +133,30 @@ mod tests {
         VERSION=\"0.0.0\"\n\
         SHA256_aarch64_apple_darwin=\"unpinned\"\n\
         SHA256_x86_64_unknown_linux_gnu=\"unpinned\"\n\
+        SET_CUBE_SHA256_aarch64_apple_darwin=\"unpinned\"\n\
+        SET_CUBE_SHA256_x86_64_unknown_linux_gnu=\"unpinned\"\n\
         want=$SHA256_aarch64_apple_darwin\n";
 
+    /// Both programs' Apple Silicon rows: the checker's sum is all `a`, the set cube's all `c`.
     fn darwin_row() -> String {
-        format!("{}  mtg-cube-check-aarch64-apple-darwin\n", "a".repeat(64))
+        format!(
+            "{}  mtg-cube-check-aarch64-apple-darwin\n{}  mtg-set-cube-aarch64-apple-darwin\n",
+            "a".repeat(64),
+            "c".repeat(64)
+        )
     }
 
+    /// Both programs' Linux rows: the checker's sum is all `b`, the set cube's all `d`.
     fn linux_row(separator: &str) -> String {
         format!(
-            "{}{separator}mtg-cube-check-x86_64-unknown-linux-gnu\n",
-            "b".repeat(64)
+            "{}{separator}mtg-cube-check-x86_64-unknown-linux-gnu\n{}{separator}mtg-set-cube-x86_64-unknown-linux-gnu\n",
+            "b".repeat(64),
+            "d".repeat(64)
         )
     }
 
     #[test]
-    fn pinning_rewrites_exactly_the_three_pinned_lines() {
+    fn pinning_rewrites_exactly_the_five_pinned_lines() {
         let pinned = pin(LAUNCHER, "v1.2.3", &(darwin_row() + &linux_row("  "))).unwrap();
         assert_eq!(pinned.lines().count(), LAUNCHER.lines().count());
         let changed: Vec<&str> = pinned
@@ -153,6 +171,14 @@ mod tests {
                 "VERSION=\"1.2.3\"".to_string(),
                 format!("SHA256_aarch64_apple_darwin=\"{}\"", "a".repeat(64)),
                 format!("SHA256_x86_64_unknown_linux_gnu=\"{}\"", "b".repeat(64)),
+                format!(
+                    "SET_CUBE_SHA256_aarch64_apple_darwin=\"{}\"",
+                    "c".repeat(64)
+                ),
+                format!(
+                    "SET_CUBE_SHA256_x86_64_unknown_linux_gnu=\"{}\"",
+                    "d".repeat(64)
+                ),
             ]
         );
         assert!(pinned.ends_with('\n'));
@@ -186,6 +212,17 @@ mod tests {
             let err = pin(LAUNCHER, "1.2.3", &(darwin_row() + &row)).unwrap_err();
             assert!(err.contains("has no entry"), "{row}: {err}");
         }
+    }
+
+    #[test]
+    fn a_release_without_the_set_cube_is_refused_by_name() {
+        let checker_only: String = (darwin_row() + &linux_row("  "))
+            .lines()
+            .filter(|l| l.contains("mtg-cube-check-"))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let err = pin(LAUNCHER, "1.2.3", &checker_only).unwrap_err();
+        assert!(err.contains("mtg-set-cube-aarch64-apple-darwin"), "{err}");
     }
 
     #[test]
