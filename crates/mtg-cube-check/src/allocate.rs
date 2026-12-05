@@ -955,7 +955,8 @@ mod tests {
         fill: bool,
     ) -> Result<Plan, String> {
         let plan = json!({"packs": packs});
-        let doc = allocation(shelf, group, Some(&plan))?;
+        let group = group.map(|g| crate::fetch::Packs::Group(g.into()));
+        let doc = allocation(shelf, group.as_ref(), Some(&plan))?;
         allocate_value(&doc, fill)
     }
 

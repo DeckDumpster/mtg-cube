@@ -10,16 +10,19 @@ when the decks cannot be fetched or judged. Both use the deckdumpster sign-in Cl
 | `check_cube` | Command line | Checks |
 |---|---|---|
 | `{mode: "pack", deck_ids: [ID, …]}` | `pack --deck ID` | each deck as one jumpstart pack |
-| `{mode: "pack", group: NAME}` | `pack --group NAME` | every deck of the group, each as one pack |
-| `{mode: "cube", group: NAME}` | `cube --group NAME` | the group as a cube |
-| `{mode: "copies", group: NAME}` | `copies --group NAME` | `cube-copies` alone, for a partial or test group |
-| `{mode: "allocate", group?: NAME, plan?: PLAN}` | `allocate --group NAME \| --plan FILE` | the owned, unassigned copies planned across saved and planned packs |
+| `{mode: "pack", cube: NAME}` | `pack --cube NAME` | every pack of a deckdumpster cube, each as one pack |
+| `{mode: "cube", cube: NAME}` | `cube --cube NAME` | the cube's packs together |
+| `{mode: "copies", cube: NAME}` | `copies --cube NAME` | `cube-copies` alone, for a partial or test cube |
+| `{mode: "allocate", cube?: NAME, plan?: PLAN}` | `allocate [--cube NAME] [--plan FILE]` | the owned, unassigned copies planned across saved and planned packs |
+
+Wherever a cube is named, `group: NAME` (`--group NAME`) names the decks of a deck group instead,
+for packs not yet in a cube.
 
 `pack FILE` (or `pack` with the document on stdin) checks one saved `get_deck` result.
 
 `cube` gives each deck `deck <id>: ok` or its `FAIL deck <id>: <rule>: …` lines, then:
 
-- `cube-copies`: summed over the group, no printing is used more times than it is owned.
+- `cube-copies`: summed over the packs, no printing is used more times than it is owned.
 - `cube-singleton`: a card whose `min_rarity` is rare or mythic, in any printing, is in at most
   one pack.
 - `cube-overlap`: an `overlap` line for each pair of packs sharing three or more nonbasic cards.
@@ -28,8 +31,8 @@ when the decks cannot be fetched or judged. Both use the deckdumpster sign-in Cl
 `allocate` plans packs before they are saved. A `PLAN` is
 `{"packs": [{"name": NAME, "queries": […], "deck": ID, "picks": […]}]}`, every field optional:
 `queries` are searches, run over owned, unassigned copies, that give the pack its pool; `deck`
-loads a saved deck as the pack; `picks` are the printing ids of at most 12 spells. The saved decks of
-`group` and `deck` hold their spells. It prints one line per pack and a `FAIL allocation:` line
+loads a saved deck as the pack; `picks` are the printing ids of at most 12 spells. The saved packs
+of `cube` (or `group`) and `deck` hold their spells. It prints one line per pack and a `FAIL allocation:` line
 for each printing wanted by more packs than it has owned, unassigned copies, each pick set that
 cannot meet the 12-spell shape (the creature and curve rules of `pack`, one printing per card; not
 rarity) and each pack whose open slots cannot be filled. `verbose` (`--verbose`) adds `reserve`
@@ -41,13 +44,14 @@ Code how to audit, rotate, seed, plan and save packs with these tools and deckdu
 ## Set cubes
 
 `mtg-set-cube` builds a different kind of cube: every card of one set, by default 2 of each common
-and uncommon and 1 of each rare and mythic, without basic lands. It reconciles the set against the
-collection and keeps the cube in a deckdumpster deck, "<Set name> Cube". It writes the buy list for
+and uncommon and 1 of each rare and mythic, without basic lands. The cube is a deckdumpster cube,
+"<Set name> Cube", whose list deckdumpster builds from that rule; `mtg-set-cube` reads the cube's
+breakdown of each line and has it take the free copies it lacks. It writes the buy list for
 whatever the collection lacks, as TCGplayer Mass Entry text, Mass Entry links and Card Kingdom
 Deck Builder text. The plugin's `mtg-set-cube` skill (`skills/mtg-set-cube/SKILL.md`) walks Claude
 Code through planning, reserving, filling a cart and recording the order.
 
-    bin/mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--set-printings-only] [--reserve]
+    bin/mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]
     bin/mtg-set-cube cart tcgplayer|ck DIR
     bin/mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME… | @FILE] [--dry-run]
     bin/mtg-set-cube receive SET
@@ -55,8 +59,10 @@ Code through planning, reserving, filling a cart and recording the order.
 
 `bin/mtg-set-cube` runs the release-pinned binary through `bin/mtg-cube-check-launch`, as the
 checker runs: it is downloaded on first use and checked against the sha256 pinned there.
-Copies that other decks hold, or that sit in binders, never count toward the cube. `elsewhere.txt`
-lists them so you can decide whether to move any.
+Any printing of a card fills its line. Copies another deck or cube holds, or that sit in binders,
+never count toward the cube. `elsewhere.txt` lists them, naming the holder, so you can decide
+whether to move any. `plan` creates the cube when there is none and otherwise uses its list as it
+stands, edits included; `--rebuild` regenerates the list from the rule.
 
 TCGplayer's Mass Entry adds a whole list or none of it: one line it cannot match refuses every
 line. `crates/mtg-set-cube/tcgplayer/mass-entry.js` (or `bookmarklet`, which prints it as a

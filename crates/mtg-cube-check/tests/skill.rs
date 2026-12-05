@@ -20,7 +20,11 @@ const SECTION: &str = "\n## The deckdumpster tools\n";
 
 /// What a tool's name starts with: a backticked token of this form anywhere in the skill is
 /// read as a deckdumpster tool.
-const VERBS: [&str; 11] = [
+const VERBS: [&str; 15] = [
+    "add",
+    "build",
+    "hold",
+    "remove",
     "search",
     "get",
     "list",

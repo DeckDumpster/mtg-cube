@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::allocate;
 use crate::cube::{self, Mode};
-use crate::fetch::{self, Decks, Source};
+use crate::fetch::{self, Decks, Packs, Source};
 use crate::{CREATURES, HIGH_MV, MAX_HIGH_MV, PACK_SPELLS, TWO_AND_THREE};
 
 const PROTOCOL: &str = "2025-06-18";
@@ -22,7 +22,7 @@ fn allocate_description() -> String {
     let (low, high) = (TWO_AND_THREE.start(), TWO_AND_THREE.end());
     format!(
         "Mode `allocate` plans owned, unassigned copies across packs before any is saved: give \
-         `group` (saved packs, which hold their printings) and/or `plan`, not `deck_ids`. It answers one \
+         `group` or `cube` (saved packs, which hold their printings) and/or `plan`, not `deck_ids`. It answers one \
          line per pack (its picks of {PACK_SPELLS} spells, its eligible pool, whether the \
          {PACK_SPELLS}-spell shape can be met: {least}-{most} creatures, no MV 0, MV 2 and 3 \
          each at least 1 and {low}-{high} together, at most {MAX_HIGH_MV} at MV {HIGH_MV} or \
@@ -36,13 +36,14 @@ fn allocate_description() -> String {
 fn tool() -> Value {
     let mut tool = json!({
         "name": "check_cube",
-        "description": "Check saved deckdumpster decks against the mtg-cube jumpstart rules. The checker fetches them itself and verifies each deck's lines_digest. Mode `pack` checks each deck as one jumpstart pack; name the decks by `deck_ids` or by `group`, not both. It returns `ok`, or one `FAIL <rule>: <what is wrong>` line per broken rule; with more than one deck every line starts `deck <id> <name>: `. Modes `cube` and `copies` take `group` and check its decks together. `cube` gives each deck `deck <id>: ok` or its `FAIL deck <id>: <rule>: ` lines, then the cube rules: `cube-copies` (no printing is used more times than it is owned), `cube-singleton` (a card whose min_rarity is rare or mythic is in at most one pack) and `cube-overlap` (an `overlap` line for each pair of packs sharing 3 or more nonbasic cards; a report, never a failure). `copies` runs `cube-copies` alone, for a partial or test group.",
+        "description": "Check saved deckdumpster decks against the mtg-cube jumpstart rules. The checker fetches them itself and verifies each deck's lines_digest. Mode `pack` checks each deck as one jumpstart pack; name the decks by exactly one of `deck_ids`, `group` and `cube`. It returns `ok`, or one `FAIL <rule>: <what is wrong>` line per broken rule; with more than one deck every line starts `deck <id> <name>: `. Modes `cube` and `copies` take `group` or `cube` and check its decks (a cube's: its packs) together. `cube` gives each deck `deck <id>: ok` or its `FAIL deck <id>: <rule>: ` lines, then the cube rules: `cube-copies` (no printing is used more times than it is owned), `cube-singleton` (a card whose min_rarity is rare or mythic is in at most one pack) and `cube-overlap` (an `overlap` line for each pair of packs sharing 3 or more nonbasic cards; a report, never a failure). `copies` runs `cube-copies` alone, for a partial or test group.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "mode": {"type": "string", "enum": ["pack", "cube", "copies", "allocate"]},
                 "deck_ids": {"type": "array", "items": {"type": "integer"}, "description": "Saved deck ids."},
                 "group": {"type": "string", "description": "A deck group: every deck in it."},
+                "cube": {"type": "string", "description": "A deckdumpster cube, by exact name: every deck that is one of its packs."},
                 "plan": {"type": "object"},
                 "verbose": {"type": "boolean", "description": "allocate only: add a reserve line for each contested printing id and a shared line for each printing several packs take with a copy for each."},
                 "fill": {"type": "boolean"}
@@ -67,45 +68,61 @@ fn tool() -> Value {
     tool
 }
 
-/// The decks a call names: exactly one of `deck_ids` and `group`.
+/// The saved packs a call names by `group` or `cube`, at most one of them.
+fn named_packs(args: &Value) -> Result<Option<Packs>, String> {
+    let name = |key: &str| {
+        args.get(key)
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .ok_or_else(|| format!("{key} must be a string"))
+            })
+            .transpose()
+    };
+    match (name("group")?, name("cube")?) {
+        (Some(_), Some(_)) => Err("name the packs by group or by cube, not both".to_string()),
+        (Some(group), None) => Ok(Some(Packs::Group(group))),
+        (None, Some(cube)) => Ok(Some(Packs::Cube(cube))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// The decks a call names: exactly one of `deck_ids`, `group` and `cube`.
 fn named_decks(args: &Value) -> Result<Decks, String> {
-    let given = |key: &str| args.get(key).filter(|v| !v.is_null());
-    match (given("deck_ids"), given("group")) {
-        (Some(ids), None) => ids
+    let ids = args.get("deck_ids").filter(|v| !v.is_null());
+    match (ids, named_packs(args)) {
+        (Some(ids), Ok(None)) => ids
             .as_array()
             .and_then(|ids| ids.iter().map(Value::as_i64).collect())
             .map(Decks::Ids)
             .ok_or_else(|| "deck_ids must be an array of integers".to_string()),
-        (None, Some(group)) => group
-            .as_str()
-            .map(|g| Decks::Group(g.to_string()))
-            .ok_or_else(|| "group must be a string".to_string()),
-        _ => Err("name the decks by deck_ids or by group, not both or neither".to_string()),
+        (None, Ok(Some(packs))) => Ok(Decks::Packs(packs)),
+        (None, Err(e)) => Err(e),
+        _ => Err("name the decks by deck_ids, group or cube: exactly one".to_string()),
     }
 }
 
-/// The group a `cube` or `copies` call names; it takes no `deck_ids`.
-fn named_group(mode: &str, args: &Value) -> Result<String, String> {
+/// The group or cube a `cube` or `copies` call names; it takes no `deck_ids`.
+fn named_group(mode: &str, args: &Value) -> Result<Packs, String> {
     match named_decks(args) {
-        Ok(Decks::Group(group)) => Ok(group),
+        Ok(Decks::Packs(packs)) => Ok(packs),
         _ => Err(format!(
-            "{mode} checks a group: name it by `group`, without `deck_ids`"
+            "{mode} checks a group or cube: name it by `group` or `cube`, without `deck_ids`"
         )),
     }
 }
 
-/// The exit code and text of an `allocate` call: it takes `group`, `plan` or both.
+/// The exit code and text of an `allocate` call: it takes `group` or `cube`, `plan`, or both.
 fn allocate(args: &Value, src: &dyn Source) -> Result<(i32, String), String> {
     let given = |key: &str| args.get(key).filter(|v| !v.is_null());
     if given("deck_ids").is_some() {
-        return Err("allocate takes group and/or plan, not deck_ids".to_string());
+        return Err("allocate takes group or cube and/or plan, not deck_ids".to_string());
     }
-    let group = given("group")
-        .map(|g| g.as_str().ok_or("group must be a string"))
-        .transpose()?;
+    let group = named_packs(args)?;
     let plan = given("plan");
     if group.is_none() && plan.is_none() {
-        return Err("allocate needs a group and/or a plan".to_string());
+        return Err("allocate needs a group or cube and/or a plan".to_string());
     }
     let flag = |key: &str| {
         given(key).map_or(Ok(false), |v| {
@@ -114,7 +131,7 @@ fn allocate(args: &Value, src: &dyn Source) -> Result<(i32, String), String> {
         })
     };
     let (verbose, fill) = (flag("verbose")?, flag("fill")?);
-    let doc = fetch::allocation(src, group, plan)?;
+    let doc = fetch::allocation(src, group.as_ref(), plan)?;
     let plan = allocate::allocate_value(&doc, fill)?;
     Ok(allocate::render(&plan, verbose))
 }
@@ -333,17 +350,25 @@ mod tests {
 
     #[test]
     fn arguments_that_do_not_name_decks_are_tool_errors() {
-        let neither = "name the decks by deck_ids or by group, not both or neither";
+        let neither = "name the decks by deck_ids, group or cube: exactly one";
         let integers = "deck_ids must be an array of integers";
         let modes = "mode must be `pack`, `cube`, `copies` or `allocate`";
-        let unplanned = "allocate needs a group and/or a plan";
+        let unplanned = "allocate needs a group or cube and/or a plan";
+        let both = "name the packs by group or by cube, not both";
         for (args, why) in [
             (json!({"deck_ids": [1]}), modes),
             (json!({"mode": "reserve", "group": "g"}), modes),
             (json!({"mode": "allocate"}), unplanned),
             (
                 json!({"mode": "allocate", "deck_ids": [1]}),
-                "allocate takes group and/or plan, not deck_ids",
+                "allocate takes group or cube and/or plan, not deck_ids",
+            ),
+            (json!({"mode": "allocate", "group": "g", "cube": "c"}), both),
+            (json!({"mode": "pack", "group": "g", "cube": "c"}), both),
+            (json!({"mode": "pack", "cube": 3}), "cube must be a string"),
+            (
+                json!({"mode": "pack", "deck_ids": [1], "cube": "c"}),
+                neither,
             ),
             (
                 json!({"mode": "allocate", "group": 3}),

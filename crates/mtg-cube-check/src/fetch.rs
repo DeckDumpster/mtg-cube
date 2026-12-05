@@ -13,6 +13,11 @@ use crate::pack::{COLOURS, check_pack_value, identity, is_land_type};
 pub trait Source {
     /// Ids of the decks in `group`, in id order.
     fn list_group(&self, group: &str) -> Result<Vec<i64>, String>;
+    /// Ids of the decks that are packs of the cube named `cube`, in id order. An unknown cube is
+    /// an error.
+    fn list_cube(&self, cube: &str) -> Result<Vec<i64>, String> {
+        Err(format!("no cube '{cube}'"))
+    }
     /// `get_deck`'s document for deck `id`, its `lines_digest` already verified. An error names
     /// the deck.
     fn deck(&self, id: i64) -> Result<Value, String>;
@@ -31,11 +36,37 @@ pub struct Printing<'a> {
     pub collector_number: &'a str,
 }
 
-/// The decks of a group; an empty group is an error, never a vacuous `ok`.
-pub fn group_decks(src: &dyn Source, group: &str) -> Result<Vec<i64>, String> {
-    let ids = src.list_group(group)?;
+/// Where a set of saved packs comes from: the decks of a deck group, or the packs of a cube.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Packs {
+    Group(String),
+    Cube(String),
+}
+
+impl std::fmt::Display for Packs {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Packs::Group(name) => write!(f, "group '{name}'"),
+            Packs::Cube(name) => write!(f, "cube '{name}'"),
+        }
+    }
+}
+
+impl Packs {
+    /// The decks, in id order, however many there are.
+    pub fn list(&self, src: &dyn Source) -> Result<Vec<i64>, String> {
+        match self {
+            Packs::Group(name) => src.list_group(name),
+            Packs::Cube(name) => src.list_cube(name),
+        }
+    }
+}
+
+/// The decks of a group or cube; none is an error, never a vacuous `ok`.
+pub fn pack_decks(src: &dyn Source, packs: &Packs) -> Result<Vec<i64>, String> {
+    let ids = packs.list(src)?;
     if ids.is_empty() {
-        return Err(format!("no decks in group '{group}'"));
+        return Err(format!("no decks in {packs}"));
     }
     Ok(ids)
 }
@@ -330,19 +361,19 @@ fn find_picks(
     Ok(cards)
 }
 
-/// The allocation document for a group of saved packs, a plan, or both: `unassigned`, the
+/// The allocation document for saved packs (a group's or a cube's), a plan, or both: `unassigned`, the
 /// unassigned copies of each printing found, and one entry per pack with its picks, the
 /// printings a saved deck holds, and as `eligible` the rows of its pool and picks. A pick that
 /// is no card has no row.
 pub fn allocation(
     src: &dyn Source,
-    group: Option<&str>,
+    saved: Option<&Packs>,
     plan: Option<&Value>,
 ) -> Result<Value, String> {
     let mut found = Found::default();
     let mut drafts = Vec::new();
-    if let Some(group) = group {
-        for id in group_decks(src, group)? {
+    if let Some(saved) = saved {
+        for id in pack_decks(src, saved)? {
             drafts.push(deck_pack(src, id, &mut found)?);
         }
     }
@@ -409,6 +440,31 @@ impl Source for Site {
         Ok(ids)
     }
 
+    fn list_cube(&self, cube: &str) -> Result<Vec<i64>, String> {
+        let listed = self.call("list_cubes", json!({}))?;
+        let id = listed["cubes"]
+            .as_array()
+            .ok_or("list_cubes returned no list of cubes")?
+            .iter()
+            .find(|c| c["name"].as_str() == Some(cube))
+            .ok_or_else(|| format!("no cube '{cube}'"))?["id"]
+            .as_i64()
+            .ok_or("list_cubes returned a cube with no id")?;
+        let got = self.call("get_cube", json!({"id": id}))?;
+        let mut ids = got["cube"]["packs"]
+            .as_array()
+            .ok_or("get_cube returned no list of packs")?
+            .iter()
+            .map(|d| {
+                d["id"]
+                    .as_i64()
+                    .ok_or("get_cube returned a pack with no id")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.sort();
+        Ok(ids)
+    }
+
     fn deck(&self, id: i64) -> Result<Value, String> {
         self.call("get_deck", json!({"id": id}))
             .and_then(|doc| verify_digest(&doc).map(|()| doc))
@@ -435,7 +491,7 @@ impl Source for Site {
 /// The decks a check is asked for.
 pub enum Decks {
     Ids(Vec<i64>),
-    Group(String),
+    Packs(Packs),
 }
 
 /// `text` with every line naming its deck by `label`.
@@ -451,7 +507,7 @@ pub fn check_packs(src: &dyn Source, decks: Decks) -> (i32, String) {
     let ids = match decks {
         Decks::Ids(ids) if ids.is_empty() => Err("deck_ids is empty".to_string()),
         Decks::Ids(ids) => Ok(ids),
-        Decks::Group(group) => group_decks(src, &group),
+        Decks::Packs(packs) => pack_decks(src, &packs),
     };
     let ids = match ids {
         Ok(ids) => ids,
@@ -564,6 +620,20 @@ mod tests {
         assert!(!is_error, "{text}");
         let want = [labelled(15), labelled(19)].concat().join("\n");
         assert_eq!(text, want);
+    }
+
+    #[test]
+    fn a_cube_is_checked_pack_by_pack() {
+        let server = Server::start(two_decks());
+        let (text, is_error) =
+            check_cube(&server, json!({"mode": "pack", "cube": "Verified MBJS"}));
+        assert!(!is_error, "{text}");
+        let want = [labelled(15), labelled(19)].concat().join("\n");
+        assert_eq!(text, want);
+
+        let (text, is_error) = check_cube(&server, json!({"mode": "pack", "cube": "Elsewhere"}));
+        assert!(is_error);
+        assert_eq!(text, "no cube 'Elsewhere'");
     }
 
     #[test]
@@ -792,7 +862,7 @@ mod tests {
         shelf.group = vec![deck];
         let query = "is:unassigned status:owned -t:land id<=wbg";
         shelf.queries.insert(query.to_string(), Vec::new());
-        allocation(&shelf, Some(GROUP), None).unwrap();
+        allocation(&shelf, Some(&Packs::Group(GROUP.into())), None).unwrap();
         assert_eq!(shelf.asked.take(), [query]);
     }
 
@@ -809,7 +879,7 @@ mod tests {
         deck["cards"][&spell]["type_line"] = json!("Sorcery // Land");
         let mut shelf = Shelf::stocked(Vec::new());
         shelf.group = vec![deck];
-        let doc = allocation(&shelf, Some(GROUP), None).unwrap();
+        let doc = allocation(&shelf, Some(&Packs::Group(GROUP.into())), None).unwrap();
         assert_eq!(doc["packs"][0]["picks"].as_array().unwrap().len(), 12);
     }
 
@@ -822,7 +892,7 @@ mod tests {
         }
         let mut shelf = Shelf::stocked(Vec::new());
         shelf.group = vec![deck];
-        let err = allocation(&shelf, Some(GROUP), None).unwrap_err();
+        let err = allocation(&shelf, Some(&Packs::Group(GROUP.into())), None).unwrap_err();
         assert!(
             err.starts_with("deck 35 (Clerics v4 (Jumpstart)) has no coloured spell"),
             "{err}"
@@ -834,7 +904,7 @@ mod tests {
         use crate::recorded::Shelf;
         let shelf = Shelf::stocked(Vec::new());
         assert_eq!(
-            allocation(&shelf, Some("No Such Group"), None).unwrap_err(),
+            allocation(&shelf, Some(&Packs::Group("No Such Group".into())), None).unwrap_err(),
             "no decks in group 'No Such Group'"
         );
         let empty = json!({"packs": []});
