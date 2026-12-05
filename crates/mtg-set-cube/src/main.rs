@@ -1,7 +1,7 @@
 //! mtg-set-cube — build a set cube (2× each common and uncommon, 1× each rare and mythic, no
 //! basics) out of the deckdumpster collection plus a buy list.
 //!
-//!     mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--set-printings-only] [--reserve]
+//!     mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]
 //!     mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME...]
 //!     mtg-set-cube receive SET
 //!     mtg-set-cube cart tcgplayer|ck DIR
@@ -17,20 +17,23 @@
 //! sends the list in batches, drops the lines TCGplayer names as bad, halves a batch whose error
 //! names none, and lists what it could not add.
 //!
-//! `plan` reads the set and the collection and writes DIR (default ./cubes/SET):
+//! `plan` finds the deckdumpster cube "<Set name> Cube", or creates it with its list built from
+//! the set rule (a list claims no copies), reads its breakdown and writes DIR (default
+//! ./cubes/SET):
 //!   buylist.json        every card: need, what the cube holds, free copies, on order, elsewhere, buy
 //!   tcgplayer.txt       TCGplayer Mass Entry text (`2 Abbey Griffin [ISD]`)
 //!   tcgplayer-urls.txt  the same as Mass Entry links, split so no link is too long
 //!   cardkingdom.txt     Card Kingdom deck-builder text (`2 Abbey Griffin`)
-//!   elsewhere.txt       cards other decks hold, which you could move instead of buying
-//! With --reserve it also makes the group and deck "<Set name> Cube" and points the deck at every
-//! copy the cube can hold now, so the jumpstart cube cannot take them. Rerun it any time: the deck
-//! keeps the copies it holds, and the buy list shrinks as copies arrive.
+//!   elsewhere.txt       cards something else holds, which you could move instead of buying
+//! The cube's list is what it is meant to hold, edited by hand or not; `--rebuild` regenerates it
+//! from the rule. With --reserve the cube also takes every free copy it is short of, so no deck
+//! can take them. Rerun it any time: the cube keeps the copies it holds, and the buy list shrinks
+//! as copies arrive.
 //!
 //! `record` adds the buy list's copies to the collection once the order is placed — status
 //! `ordered` by default, so the next `plan` counts them and does not buy them twice. Recording one
 //! store's half of a split order: `--only` with the names (or a file of names, `@FILE`).
-//! `receive` turns the set's ordered copies to owned; then `plan --reserve` puts them in the deck.
+//! `receive` turns the set's ordered copies to owned; then `plan --reserve` puts them in the cube.
 //!
 //! It signs in to deckdumpster as Claude Code does (the sign-in Claude Code holds, never refreshed
 //! here), so make any deckdumpster call in Claude Code first if the token has expired.
@@ -79,7 +82,7 @@ fn plan(args: &[String]) -> Result<(), String> {
         rare: 1,
         mythic: 1,
     };
-    let mut any_printing = true;
+    let mut rebuild = false;
     let mut do_reserve = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -102,7 +105,7 @@ fn plan(args: &[String]) -> Result<(), String> {
                     mythic: mm,
                 };
             }
-            "--set-printings-only" => any_printing = false,
+            "--rebuild" => rebuild = true,
             "--reserve" => do_reserve = true,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             s => set = Some(s.to_lowercase()),
@@ -114,30 +117,32 @@ fn plan(args: &[String]) -> Result<(), String> {
     let mut m = open()?;
     let name = set_name(&mut m, &set)?;
     let cube = format!("{name} Cube");
-    eprintln!("{name} ({}) → deck and group {cube:?}", set.to_uppercase());
-    let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
-    let lines = set_cube::plan(
-        &mut m,
-        &set,
-        &counts,
-        &cube,
-        any_printing,
-        |what, i, n, card| {
-            if tty {
-                eprint!("\r\x1b[K{what} {i}/{n}: {card}");
-            } else if i == n {
-                eprintln!("{what}: {n}");
-            }
-        },
-    )?;
-    if tty {
-        eprint!("\r\x1b[K");
+    let description = format!(
+        "Set cube: every {name} card, {} of each common, {} of each uncommon, {} of each rare and {} of each mythic.",
+        counts.common, counts.uncommon, counts.rare, counts.mythic
+    );
+    if let Some((_, kept)) = set_cube::find_cube(&mut m, &cube)?
+        && !rebuild
+        && kept != set_cube::rule(&set, &counts)
+    {
+        eprintln!(
+            "note: the cube's list was built from {kept}, not from these counts; it is used as it \
+             stands (--rebuild regenerates it)"
+        );
     }
+    let (id, done) = set_cube::ensure_cube(&mut m, &cube, &description, &set, &counts, rebuild)?;
+    eprintln!(
+        "{name} ({}) → cube {id} {cube:?}{}",
+        set.to_uppercase(),
+        done.map(|d| format!(": {d}")).unwrap_or_default()
+    );
+    let mut lines = set_cube::lines(&mut m, id)?;
 
     if do_reserve {
-        let deck_id = set_cube::ensure_cube_deck(&mut m, &cube, &cube, &name)?;
-        let n = set_cube::reserve(&mut m, deck_id, &lines)?;
-        eprintln!("deck {deck_id} {cube:?} now holds {n} copies");
+        let n = set_cube::reserve(&mut m, id, &lines)?;
+        lines = set_cube::lines(&mut m, id)?;
+        let held: usize = lines.iter().map(|l| l.held.len()).sum();
+        eprintln!("cube {id} {cube:?} took {n} copies and now holds {held}");
     }
 
     write_outputs(&out, &lines)?;
@@ -164,28 +169,11 @@ fn write_outputs(out: &Path, lines: &[Line]) -> Result<(), String> {
         .iter()
         .filter(|l| l.buy() > 0 && !l.elsewhere.is_empty())
     {
-        let decks: Vec<String> = l
-            .elsewhere
-            .iter()
-            .map(|h| {
-                format!(
-                    "{} ({} {}{})",
-                    h.deck.as_deref().unwrap_or("?"),
-                    h.set,
-                    h.number,
-                    if h.finish == "nonfoil" {
-                        String::new()
-                    } else {
-                        format!(", {}", h.finish)
-                    }
-                )
-            })
-            .collect();
         else_txt.push_str(&format!(
             "{} — buying {}; held by {}\n",
             l.name,
             l.buy(),
-            decks.join(", ")
+            l.elsewhere.join(", ")
         ));
     }
     w("elsewhere.txt", else_txt)
@@ -239,10 +227,12 @@ fn summary(lines: &[Line], out: &Path, reserved: bool) {
     let elsewhere: u32 = lines
         .iter()
         .filter(|l| l.buy() > 0)
-        .map(|l| l.elsewhere.iter().map(|h| h.qty).sum::<u32>().min(l.buy()))
+        .map(|l| (l.elsewhere.len() as u32).min(l.buy()))
         .sum();
     if elsewhere > 0 {
-        println!("{elsewhere} of the copies to buy are held by other decks (elsewhere.txt)");
+        println!(
+            "{elsewhere} of the copies to buy are held by other decks, cubes or binders (elsewhere.txt)"
+        );
     }
     let mut dear: Vec<&Line> = lines.iter().filter(|l| l.buy() > 0).collect();
     dear.sort_by(|a, b| {
@@ -262,7 +252,7 @@ fn summary(lines: &[Line], out: &Path, reserved: bool) {
     }
     if !reserved {
         println!(
-            "(not reserved: rerun with --reserve to put the copies you have into the cube deck)"
+            "(not reserved: rerun with --reserve to have the cube take the free copies it lacks)"
         );
     }
     println!("→ {}", out.display());
@@ -403,7 +393,7 @@ fn receive(args: &[String]) -> Result<(), String> {
             n += 1;
         }
     }
-    println!("{n} copies received; run `plan {set} --reserve` to put them in the cube deck");
+    println!("{n} copies received; run `plan {set} --reserve` to put them in the cube");
     Ok(())
 }
 
@@ -512,7 +502,7 @@ fn main() {
         Some((c, rest)) if c == "cart" => cart(rest),
         Some((c, rest)) if c == "record" => record(rest),
         Some((c, rest)) if c == "receive" => receive(rest),
-        _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--set-printings-only] [--reserve]\n       \
+        _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]\n       \
                   mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
                   mtg-set-cube receive SET\n       \
                   mtg-set-cube cart tcgplayer|ck DIR\n       \
