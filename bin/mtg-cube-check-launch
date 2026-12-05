@@ -6,11 +6,11 @@
 #
 # The five lines below are pinned per release; keep their NAME="value" form. Both programs come
 # from the one release VERSION names.
-VERSION="0.1.12"
-SHA256_aarch64_apple_darwin="423a0e294dad4db7d03ada17dd278eb23135a14b6bc81956625974bfc5713407"
-SHA256_x86_64_unknown_linux_gnu="ab2f3fd5014cd4c8729f8050d89c33b17f2654fff3a58e715b2dc969164b31a0"
-SET_CUBE_SHA256_aarch64_apple_darwin="4e61b9759dadb1633ca24037e0c2d50d70d3b6736b13706f0c60263d4d144abb"
-SET_CUBE_SHA256_x86_64_unknown_linux_gnu="f7077863471e35e9a6a0a764c4273e88d12d4ede8b768b7f6f68709743e9674e"
+VERSION="0.1.14"
+SHA256_aarch64_apple_darwin="27ecd7d7a4916a0389a301957a6b8d91acbe1246157fe90a89314b58939f4a29"
+SHA256_x86_64_unknown_linux_gnu="349bf40e124379437eec608a5da6e0a8586c710289ab4784b8b9d590ce05b456"
+SET_CUBE_SHA256_aarch64_apple_darwin="e1f4bd835d7af18c56f5b9711187d7534b15f4ce315ab1219554dc766043f567"
+SET_CUBE_SHA256_x86_64_unknown_linux_gnu="fe30c46dd9e0509e7f204ae3ff8eeb5123685639085ea63ab82b6893cce81950"
 
 set -eu
 
