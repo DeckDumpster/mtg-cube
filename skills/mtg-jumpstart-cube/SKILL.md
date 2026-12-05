@@ -5,9 +5,10 @@ description: Build, extend, audit or rotate a Magic jumpstart cube from the user
 
 # Magic jumpstart cube
 
-All the judgement is here. deckdumpster enforces none of these rules: a pack is a deck to it (a
-free-text format label and a group), and it checks only that you own the copies and that no copy
-is in two decks. The `check_cube` tool (below) is what tells you the rules hold.
+All the judgement is here. deckdumpster enforces none of these rules. To it the cube is a cube
+whose packs are decks it owns; each pack holds its 20 copies, and the cube's list is the cards its
+packs are meant to hold. It checks only that you own the copies and that no copy is in two decks
+or cubes. The `check_cube` tool (below) is what tells you the rules hold.
 
 Every card comes from the user's own collection. If it is thin for a theme, say so and offer
 another theme, or build outward from a strong card the user does have.
@@ -107,7 +108,7 @@ These apply to every card in every pack.
 
 `check_cube` reads deckdumpster itself. **Never copy a `get_deck` or `search_cards` result into a
 file or into `check_cube`'s arguments** (retyping a deck wastes the session and goes wrong): name
-deck ids or a group, and `check_cube` fetches the decks and verifies each deck's `lines_digest`
+deck ids or a cube, and `check_cube` fetches the decks and verifies each deck's `lines_digest`
 itself. It uses the deckdumpster sign-in Claude Code already holds. If it returns an error about
 that sign-in, make any deckdumpster call in Claude Code and call it again (connect `deckdumpster`
 in `/mcp` first if it is not signed in). Do not fall back to copying output around.
@@ -117,17 +118,26 @@ output.
 
 ## Method
 
-**Group name.** Ask the user which group the packs are in, and use that one group throughout;
-`list_groups` shows the groups there are. Below it is `<group>`. A test build gets its own group,
-so it never lands in the real cube. For a new cube, `create_group` with `name` and `format` (ask
-for the format label, or use `jumpstart`).
+**Cube name.** Ask the user which cube the packs are in, and use that one cube throughout;
+`list_cubes` shows the cubes there are, and `get_cube` a cube's packs. Below it is `<cube>`. A test
+build gets its own cube, so it never lands in the real one. For a new cube, `create_cube` with
+`name` and a `description`.
+
+If the user's packs are still only a deck group, with no cube, offer to make one: `create_cube`,
+then `add_cube_packs` with the group's deck ids (`get_group` lists them), then bring its list in
+step (below). Packs need no deck group once they belong to a cube.
+
+**The list follows the packs.** After any change to which packs the cube has or what they hold,
+call `get_cube` and bring the list in step with `set_cube_line`: raise a card's line (or add it,
+with no `printing_id`) by the number of its copies `not_on_list` names, and lower a line by its
+`counts.short`, cutting it at 0. Editing the list never moves a copy.
 
 Each step can be asked for on its own. An audit is step 1; replacing a pack is steps 2 to 5; a new
 pack is steps 3 to 5.
 
 ### 1. Audit
 
-Call `check_cube` with `mode: cube` and `group: <group>`. It gives each deck `deck <id>: ok` or its
+Call `check_cube` with `mode: cube` and `cube: <cube>`. It gives each deck `deck <id>: ok` or its
 `FAIL deck <id>: <rule>: ` lines, then the cube rules: `cube-copies` (no printing is used more
 times than it is owned), `cube-singleton` (a card whose `min_rarity` is rare or mythic is in at
 most one pack) and the `cube-overlap` report, an `overlap` line for each pair of packs sharing
@@ -140,11 +150,11 @@ a failure. Tell the user what you found; change nothing in an audit.
 
 Rotating moves a pack out of the cube without taking it apart.
 
-1. Make sure the group `<group> retired` exists: call `get_group` with `name: <group> retired`,
-   and only if it is not found, call `create_group` with `name: <group> retired` (and the
-   `format` of `<group>`).
-2. Call `update_deck` with `{id, deck_group: "<group> retired"}`. The deck keeps its id, its lines
-   and its copies. Send no other key: a key you leave out is unchanged.
+1. Call `remove_cube_packs` with `{id: <cube id>, deck_ids: [<id>]}`. The deck stays, with its
+   id, its lines and its copies, as a deck of its own.
+2. If the deck is in a deck group, take it out with `update_deck` and `{id, deck_group: null}`.
+   Send no other key: a key you leave out is unchanged.
+3. Bring the cube's list in step.
 
 **Never `delete_deck`** to rotate a pack, and never delete and recreate a pack to move it.
 
@@ -186,10 +196,10 @@ guidance above, weighing in turn:
 
 ### 4. Plan
 
-Before saving anything, call `check_cube` with `mode: allocate`, `group: <group>` and
+Before saving anything, call `check_cube` with `mode: allocate`, `cube: <cube>` and
 `plan: {packs: [{name, picks}]}`, where `picks` are each planned pack's 12 spell printing ids.
 Give every pack you are planning in the one call, so two of them cannot count on the same copy.
-While the group holds no deck yet, leave `group` out: `check_cube` refuses an empty group.
+While the cube has no pack yet, leave `cube` out: `check_cube` refuses a cube with no packs.
 
 It prints one line per pack, including whether the 12 picks can meet the creature and curve rules,
 and a `FAIL allocation: ` line for each printing wanted by more packs than it has owned,
@@ -203,9 +213,8 @@ your picks, so choose all 12 yourself before saving.
 
 ### 5. Save
 
-1. Call `get_group` with `name: <group>` and read the group's own `format` label.
-2. Call `create_deck` with `name`, `format` as that label, and `deck_group: <group>`. The group
-   must already exist. If it has no label, leave `format` out.
+1. Call `create_deck` with `name` and `format: jumpstart`, then `add_cube_packs` with
+   `{id: <cube id>, deck_ids: [<new id>]}`. The cube must already exist.
 3. Find the lands with `search_cards`: `is:unassigned status:owned t:basic` with the colour's
    basic land type (`t:plains` for white), and `is:unassigned status:owned t:land -t:basic
    id<=<colour>` for a nonbasic one, keeping only a land that produces the colour.
@@ -216,7 +225,8 @@ your picks, so choose all 12 yourself before saving.
    nothing: swap those cards and retry. A line may be filled by another printing of the same card.
 5. Call `check_cube` with `mode: pack` and `deck_ids: [<id>]`. **Fix every `FAIL` with
    `set_deck_lines` on the same deck, never by recreating it,** and check it again.
-6. Finish by calling `check_cube` with `mode: cube` and `group: <group>`.
+6. Bring the cube's list in step, and finish by calling `check_cube` with `mode: cube` and
+   `cube: <cube>`.
 
 Tell the user which packs you built or changed, their theme and tier, and the final `check_cube`
 output.
@@ -224,36 +234,41 @@ output.
 ## Naming packs
 
 A pack's name is one to three words describing how it plays, taken from the cards actually in it,
-and unique within the group. Choose it after the 12 spells are picked. To rename a saved pack, call
+and unique within the cube. Choose it after the 12 spells are picked. To rename a saved pack, call
 `update_deck` with `{id, name}` only.
 
 ## The checker
 
 `check_cube` is a tool of this plugin's `mtg-cube-check` MCP server. Its arguments: `mode`
-(`pack`, `cube`, `copies` or `allocate`), `deck_ids` (saved deck ids, as integers), `group` (every
-deck in a deck group), `plan`, `verbose` and `fill`. `pack` takes `deck_ids` or `group`, not both;
-`cube` and `copies` take `group`; `allocate` takes `group`, `plan` or both, never `deck_ids`, and
-only it reads `plan`, `verbose` and `fill`. In `pack` mode it prints `ok`, or one
+(`pack`, `cube`, `copies` or `allocate`), `deck_ids` (saved deck ids, as integers), `cube` (every
+pack of a cube, by exact name), `group` (every deck in a deck group), `plan`, `verbose` and `fill`.
+`pack` takes exactly one of `deck_ids`, `cube` and `group`; `cube` and `copies` take `cube` or
+`group`; `allocate` takes `cube` or `group`, `plan`, or both, never `deck_ids`, and only it reads
+`plan`, `verbose` and `fill`. In `pack` mode it prints `ok`, or one
 `FAIL <rule>: <what is wrong>` line per broken rule, plus any `note` lines; with more than one deck
 every line starts `deck <id> <name>: `. `copies` runs `cube-copies` alone, for a partial or test
 group. A `plan` is `{packs: [{name, queries, deck, picks}]}`, every field optional: `queries` are
 searches run over owned, unassigned copies, `deck` loads a saved deck id as the pack, and
-`picks` are at most 12 spell printing ids. A deck or group it cannot fetch or judge is a tool error, never `ok`.
+`picks` are at most 12 spell printing ids. A deck, cube or group it cannot fetch or judge is a tool error, never `ok`.
 
 Card fields the checker reads and the digest covers: `/name`, `/type_line`, `/mana_cost`, `/cmc`, `/rarity`, `/colors`, `/color_identity`, `/set_code`, `/collector_number`, `/oracle_text`, `/min_rarity`. The rules it reports: `shape`, `lands`, `colour`, `singleton`, `rarity`, `creatures`, `curve`, `pips`, `reserved`, and for the cube `cube-copies`, `cube-singleton` and the `cube-overlap` report.
 
 `pack` never checks copies across packs: only `cube` or `copies` over saved decks does, or
-`set_deck_lines` refusing a line. `cube` and `copies` add up only the group's decks. A "this is not the saved
+`set_deck_lines` refusing a line. `cube` and `copies` add up only the cube's packs. A "this is not the saved
 deck: digest mismatch" error means the deck changed while it was read: call it again.
 
 ## The deckdumpster tools
 
-- `list_groups` (none): the deck groups there are.
-- `get_group` (`name`): a group, its format label and its decks.
-- `create_group` (`name`, `description`, `format`): a new group, including the retired one.
+- `list_cubes` (none): the cubes there are.
+- `get_cube` (`id`): a cube's packs, its list with each line's breakdown, and `not_on_list`.
+- `create_cube` (`name`, `description`): a new cube, with no packs and an empty list.
+- `add_cube_packs` (`id`, `deck_ids`): make saved decks packs of the cube.
+- `remove_cube_packs` (`id`, `deck_ids`): rotate packs out; the decks keep their copies.
+- `set_cube_line` (`id`, `oracle_id`, `qty`, `printing_id`): bring one line of the list in step.
+- `get_group` (`name`): a deck group and its decks, to move a group's packs into a cube.
 - `search_cards` (`q`, `cursor`, `limit`): find owned, unassigned cards, with their rules fields.
 - `query_help` (none): every search term and operator.
-- `create_deck` (`name`, `format`, `description`, `deck_group`): an empty pack in a group.
+- `create_deck` (`name`, `format`, `description`): an empty pack.
 - `set_deck_lines` (`id`, `lines`): reserve the pack's copies; replaces its lines.
-- `update_deck` (`id`, `name`, `deck_group`): rename a pack, or move it to another group.
+- `update_deck` (`id`, `name`, `deck_group`): rename a pack, or take it out of a deck group.
 - `release_deck` (`id`): return a pack's copies to the collection, only when the user says to.

@@ -41,7 +41,8 @@ pub struct Behaviour {
     pub searches: Vec<Value>,
     /// What `get_cards` answers.
     pub cards: Option<Value>,
-    /// The one group `list_decks` knows, and its deck ids in the order served.
+    /// The one group `list_decks` knows, and its deck ids in the order served. It is also the
+    /// one cube `list_cubes` knows, with these decks as its packs.
     pub group: (String, Vec<i64>),
 }
 
@@ -222,6 +223,17 @@ fn call(params: &Value, behaviour: &Behaviour) -> Value {
                 &[]
             };
             Some(json!({"decks": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}))
+        }
+        // The group doubles as the one cube, id 7, whose packs are the group's decks.
+        Some("list_cubes") => Some(json!({"cubes": [{"id": 7, "name": behaviour.group.0}]})),
+        Some("get_cube") if args["id"] == 7 => {
+            let packs: Vec<Value> = behaviour
+                .group
+                .1
+                .iter()
+                .map(|id| json!({"id": id}))
+                .collect();
+            Some(json!({"cube": {"id": 7, "name": behaviour.group.0, "packs": packs}}))
         }
         Some("get_cards") => behaviour.cards.clone(),
         Some("search_cards") => match &args["cursor"] {

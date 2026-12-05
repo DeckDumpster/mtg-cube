@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::digest::{count, verify_digest};
-use crate::fetch::{Printing, Source};
+use crate::fetch::{Packs, Printing, Source};
 use crate::pack::{check_pack_value, is_basic, is_high_rarity};
 use crate::{Failure, Kind};
 
@@ -281,11 +281,11 @@ fn owned_counts(src: &dyn Source, packs: &[Pack]) -> Result<Owned, String> {
     Ok(owned)
 }
 
-/// The whole report; an `Err` is a group that cannot be judged.
-fn judge(src: &dyn Source, mode: Mode, group: &str) -> Result<Vec<Failure>, String> {
-    let ids = src.list_group(group)?;
+/// The whole report; an `Err` is a group or cube that cannot be judged.
+fn judge(src: &dyn Source, mode: Mode, packs: &Packs) -> Result<Vec<Failure>, String> {
+    let ids = packs.list(src)?;
     if ids.is_empty() {
-        return Err(format!("group '{group}' has no decks"));
+        return Err(format!("{packs} has no decks"));
     }
     let mut packs = Vec::new();
     let mut report = Vec::new();
@@ -308,10 +308,10 @@ fn judge(src: &dyn Source, mode: Mode, group: &str) -> Result<Vec<Failure>, Stri
     Ok(report)
 }
 
-/// Fetches every deck of `group` and checks them together: the exit code and text. A group any
-/// part of which cannot be fetched or judged is refused whole.
-pub fn check_group(src: &dyn Source, mode: Mode, group: &str) -> (i32, String) {
-    crate::render(judge(src, mode, group))
+/// Fetches every deck of a group, or every pack of a cube, and checks them together: the exit
+/// code and text. Packs any part of which cannot be fetched or judged are refused whole.
+pub fn check_group(src: &dyn Source, mode: Mode, packs: &Packs) -> (i32, String) {
+    crate::render(judge(src, mode, packs))
 }
 
 #[cfg(test)]
@@ -470,7 +470,7 @@ mod tests {
     fn run(mode: &str, src: &Fixture) -> (i32, String) {
         let (text, is_error) = check(mode, src);
         let mode = super::Mode::from_name(mode).unwrap();
-        let (code, cli) = super::check_group(src, mode, GROUP);
+        let (code, cli) = super::check_group(src, mode, &super::Packs::Group(GROUP.into()));
         assert_eq!((&cli, code == 2), (&text, is_error));
         (code, text)
     }
@@ -811,14 +811,17 @@ mod tests {
     }
 
     #[test]
-    fn cube_and_copies_are_named_by_group_alone() {
+    fn cube_and_copies_are_named_by_group_or_cube_alone() {
         let src = Fixture::of(clean());
         for mode in ["cube", "copies"] {
-            let want = format!("{mode} checks a group: name it by `group`, without `deck_ids`");
+            let want = format!(
+                "{mode} checks a group or cube: name it by `group` or `cube`, without `deck_ids`"
+            );
             for args in [
                 json!({"mode": mode}),
                 json!({"mode": mode, "deck_ids": [19]}),
                 json!({"mode": mode, "deck_ids": [19], "group": GROUP}),
+                json!({"mode": mode, "deck_ids": [19], "cube": GROUP}),
             ] {
                 assert_eq!(
                     crate::mcp::check_cube(&args, &src),

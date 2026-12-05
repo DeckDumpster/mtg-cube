@@ -1,5 +1,5 @@
 {
-  "source": "deckdumpster mtg_collector/mcp_server.py TOOLS: the list at 2d2f6ce1 plus update_deck as filed in #685; compared with origin/main 8a4d0fe9, where #685 has landed (48df5d53)",
+  "source": "deckdumpster mtg_collector/mcp_server.py TOOLS: the list at 2d2f6ce1 plus update_deck as filed in #685; compared with origin/main 8a4d0fe9, where #685 has landed (48df5d53); the cube tools as of origin/main 437b39d",
   "tools": {
     "search_cards": ["q", "cursor", "limit"],
     "get_card": ["printing_id", "set", "collector_number"],
@@ -18,6 +18,18 @@
     "get_group": ["id", "name"],
     "create_group": ["name", "description", "format"],
     "update_group": ["id", "name", "description", "format"],
-    "delete_group": ["id", "decks"]
+    "delete_group": ["id", "decks"],
+    "list_cubes": [],
+    "get_cube": ["id"],
+    "create_cube": ["name", "description"],
+    "update_cube": ["id", "name", "description"],
+    "delete_cube": ["id", "packs"],
+    "add_cube_packs": ["id", "deck_ids"],
+    "remove_cube_packs": ["id", "deck_ids"],
+    "set_cube_list": ["id", "lines"],
+    "set_cube_line": ["id", "oracle_id", "qty", "printing_id"],
+    "build_cube_list": ["id", "set_code", "no_basics", "qty"],
+    "hold_cube_copies": ["id", "copy_ids"],
+    "release_cube_copies": ["id", "copy_ids"]
   }
 }
