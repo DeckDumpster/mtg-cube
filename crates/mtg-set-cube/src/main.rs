@@ -156,22 +156,23 @@ fn finish(args: &[String]) -> Result<(), String> {
     let mut set = None;
     let mut out = None;
     let mut scope = Scope::default();
+    let mut finishes_given: Vec<String> = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a directory")?)),
             "--variants" => scope.variants = true,
-            "--finish" => {
-                scope.finish = Finish::parse(
-                    it.next()
-                        .ok_or("--finish needs nonfoil, foil, etched, any or each")?,
-                )?
-            }
+            "--finish" => finishes_given.push(
+                it.next()
+                    .ok_or("--finish needs nonfoil, foil, etched, any or each")?
+                    .clone(),
+            ),
             "--no-basics" => scope.no_basics = true,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             s => set = Some(s.to_lowercase()),
         }
     }
+    scope.finish = Finish::parse(&finishes_given)?;
     let set = set.ok_or("finish needs a set code, e.g. dka")?;
     let out = out.unwrap_or_else(|| PathBuf::from("sets").join(&set));
 
@@ -253,10 +254,10 @@ fn finish(args: &[String]) -> Result<(), String> {
         scope.finish.describe(),
         if scope.no_basics { ", no basics" } else { "" },
     );
-    if let Finish::One(f) = &scope.finish {
+    if let Finish::Listed(fs) = &scope.finish {
         let other: Vec<String> = wants
             .iter()
-            .filter(|w| w.finish.as_deref() != Some(f.as_str()))
+            .filter(|w| !w.finish.as_ref().is_some_and(|f| fs.contains(f)))
             .map(|w| {
                 format!(
                     "{} #{} ({})",
@@ -268,8 +269,9 @@ fn finish(args: &[String]) -> Result<(), String> {
             .collect();
         if !other.is_empty() {
             eprintln!(
-                "{} printings do not come in {f} and are wanted in the finish they come in: {}",
+                "{} printings come in none of {} and are wanted in the finish they come in: {}",
                 other.len(),
+                fs.join(", "),
                 other.join(", ")
             );
         }
@@ -716,7 +718,7 @@ fn main() {
         Some((c, rest)) if c == "record" => record(rest),
         Some((c, rest)) if c == "receive" => receive(rest),
         _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]\n       \
-                  mtg-set-cube finish SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each] [--no-basics]\n       \
+                  mtg-set-cube finish SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each ...] [--no-basics]\n       \
                   mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
                   mtg-set-cube receive SET\n       \
                   mtg-set-cube cart tcgplayer|ck DIR\n       \

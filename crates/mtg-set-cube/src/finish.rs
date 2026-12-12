@@ -169,35 +169,62 @@ pub fn base_end(printings: &[Printing]) -> Option<u32> {
 /// Which finish of a printing the finished set holds.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Finish {
-    /// One copy in this finish (`nonfoil`, `foil` or `etched`); only a copy in it counts. A
-    /// printing that does not come in it is wanted in the finish it does come in.
-    One(String),
+    /// One copy in each of these finishes (`nonfoil`, `foil`, `etched`); only a copy in the
+    /// finish counts for it. A printing that comes in none of them is wanted in the finish it
+    /// does come in.
+    Listed(Vec<String>),
     /// One copy in any finish.
     Any,
     /// One copy of each finish the printing comes in.
     Each,
 }
 
+const FINISHES: [&str; 3] = ["nonfoil", "foil", "etched"];
+
 impl Default for Finish {
     fn default() -> Self {
-        Finish::One("nonfoil".into())
+        Finish::Listed(vec!["nonfoil".into()])
     }
 }
 
 impl Finish {
-    pub fn parse(s: &str) -> Result<Finish, String> {
-        match s {
-            "nonfoil" | "foil" | "etched" => Ok(Finish::One(s.into())),
-            "any" => Ok(Finish::Any),
-            "each" => Ok(Finish::Each),
-            _ => Err(format!(
-                "--finish is nonfoil, foil, etched, any or each, not {s:?}"
+    /// Every `--finish` given, each a finish or a comma-separated list of them. The finishes
+    /// listed add up: `foil` and `nonfoil` want one copy of each. `any` and `each` go alone.
+    pub fn parse(values: &[String]) -> Result<Finish, String> {
+        let words: Vec<&str> = values
+            .iter()
+            .flat_map(|v| v.split(','))
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .collect();
+        if let Some(bad) = words
+            .iter()
+            .find(|w| !FINISHES.contains(w) && !["any", "each"].contains(w))
+        {
+            return Err(format!(
+                "--finish takes nonfoil, foil, etched, any or each, not {bad:?}"
+            ));
+        }
+        match words[..] {
+            [] => Ok(Finish::default()),
+            ["any"] => Ok(Finish::Any),
+            ["each"] => Ok(Finish::Each),
+            _ if words.iter().any(|w| ["any", "each"].contains(w)) => {
+                Err("--finish any and --finish each go alone; list finishes to want several".into())
+            }
+            _ => Ok(Finish::Listed(
+                FINISHES
+                    .iter()
+                    .filter(|f| words.contains(f))
+                    .map(|f| f.to_string())
+                    .collect(),
             )),
         }
     }
     pub fn describe(&self) -> String {
         match self {
-            Finish::One(f) => format!("{f} only"),
+            Finish::Listed(fs) if fs.len() == 1 => format!("{} only", fs[0]),
+            Finish::Listed(fs) => format!("one copy each in {}", fs.join(" and ")),
             Finish::Any => "any finish".into(),
             Finish::Each => "one of each finish".into(),
         }
@@ -302,10 +329,19 @@ pub fn wants(
                 p.finishes.iter().cloned().map(Some).collect()
             }
             Finish::Each | Finish::Any => vec![None],
-            Finish::One(f) if p.finishes.is_empty() || p.finishes.contains(f) => {
-                vec![Some(f.clone())]
+            Finish::Listed(fs) => {
+                let made: Vec<Option<String>> = fs
+                    .iter()
+                    .filter(|f| p.finishes.is_empty() || p.finishes.contains(f))
+                    .cloned()
+                    .map(Some)
+                    .collect();
+                if made.is_empty() {
+                    vec![Some(p.plain_finish().to_string())]
+                } else {
+                    made
+                }
             }
-            Finish::One(_) => vec![Some(p.plain_finish().to_string())],
         };
         for f in finishes {
             let (owned, ordered) = count(f.as_deref());
@@ -441,7 +477,7 @@ mod tests {
             &set,
             &held,
             &Scope {
-                finish: Finish::One("foil".into()),
+                finish: Finish::Listed(vec!["foil".into()]),
                 ..Scope::default()
             },
         );
@@ -534,5 +570,57 @@ mod tests {
         );
         assert_eq!(mass_entry_lines(&w, "nonfoil"), ["1 A [TST]"]);
         assert_eq!(mass_entry_lines(&w, "foil"), ["1 B [TST]"]);
+    }
+
+    fn parse(v: &[&str]) -> Result<Finish, String> {
+        Finish::parse(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn finishes_given_add_up_and_any_or_each_go_alone() {
+        let both = Finish::Listed(vec!["nonfoil".into(), "foil".into()]);
+        assert_eq!(
+            parse(&["foil", "nonfoil"]),
+            Ok(both.clone()),
+            "repeated flags add up"
+        );
+        assert_eq!(
+            parse(&["foil,nonfoil"]),
+            Ok(both.clone()),
+            "a comma list too"
+        );
+        assert_eq!(parse(&["foil", "foil,nonfoil"]), Ok(both));
+        assert_eq!(parse(&[]), Ok(Finish::default()));
+        assert_eq!(parse(&["any"]), Ok(Finish::Any));
+        assert!(
+            parse(&["any", "foil"]).is_err(),
+            "any with a finish is a contradiction"
+        );
+        assert!(parse(&["shiny"]).is_err());
+    }
+
+    #[test]
+    fn listing_two_finishes_wants_a_copy_in_each() {
+        let mut old = p("2", "B");
+        old.finishes = vec!["nonfoil".into()];
+        let held = holdings(&[json!({"printing_id": "A-1", "finish": "foil",
+                                     "status": "owned", "qty": 1})]);
+        let w = wants(
+            &[p("1", "A"), old],
+            &held,
+            &Scope {
+                finish: parse(&["foil", "nonfoil"]).unwrap(),
+                ..Scope::default()
+            },
+        );
+        let got: Vec<(&str, &str, u32)> = w
+            .iter()
+            .map(|w| (w.printing.name.as_str(), w.buy_finish(), w.buy()))
+            .collect();
+        assert_eq!(
+            got,
+            [("A", "nonfoil", 1), ("A", "foil", 0), ("B", "nonfoil", 1)],
+            "a printing gets the listed finishes it comes in, and no copy twice"
+        );
     }
 }
