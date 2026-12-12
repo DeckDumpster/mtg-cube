@@ -6,9 +6,9 @@ description: Finish a Magic set — one copy of every card of one set — from t
 # Finishing a Magic set
 
 A finished set holds one copy of each printing of the set. By default that is the **base set**,
-the set's main numbering, basic lands included. On request it widens to every printing under the
-set's code (showcase, borderless, extended-art and the like), and to one copy of each finish a
-printing comes in. The `mtg-set-finish` command compares the collection with the set and writes
+the set's main numbering, basic lands included, **in non-foil**. On request it widens to every
+printing under the set's code (showcase, borderless, extended-art and the like), and it can be
+finished in foil instead, in any finish, or in every finish a printing comes in. The `mtg-set-finish` command compares the collection with the set and writes
 the buy list. Your work is the store pages and the choices that belong to the user.
 
 This is not a set cube (the `mtg-set-cube` skill): a set cube is a play cube at several copies of
@@ -28,16 +28,22 @@ expired, make any deckdumpster call (`collection_summary` is the cheapest) and r
 
 | Subcommand | Does |
 |---|---|
-| `plan SET [--out DIR] [--variants] [--finishes] [--no-basics]` | compares the collection with the set and writes the lists to DIR (default `sets/SET`). It changes nothing in the collection |
+| `plan SET [--out DIR] [--variants] [--finish F] [--no-basics]` | compares the collection with the set and writes the lists to DIR (default `sets/SET`). It changes nothing in the collection |
 | `cart tcgplayer DIR` | opens the non-foil Mass Entry links |
 | `bookmarklet` | prints the batching script as a bookmarklet, for a browser you are not driving |
 | `record DIR/buylist.json [--only NAME… \| @FILE] [--dry-run]` | adds the bought copies to the collection as ordered, each in the finish its row names |
 | `receive SET` | turns the set's ordered copies to owned |
 
 - `--variants`: every printing of the set code, not only the base set.
-- `--finishes`: one copy of each finish (non-foil, foil, etched) of each printing. Without it a
-  copy in any finish fills the printing, and the buy list buys non-foil where the printing comes
-  in non-foil.
+- `--finish F`: the finish the set is finished in. Only a copy in that finish fills a printing.
+  - `nonfoil` (the default): a foil copy the user owns does not count, and non-foil is bought.
+  - `foil` (a full-foil set) or `etched`: likewise in that finish.
+  - `any`: a copy in any finish fills the printing, and non-foil is bought.
+  - `each`: one copy of each finish the printing comes in.
+
+  A printing that does not come in the finish asked for (a foil-only showcase in a non-foil
+  set; a card from before foils in a foil set) is wanted in the finish it does come in, and
+  `plan` names those printings. Pass them on to the user.
 - `--no-basics`: leave the basic lands out.
 
 `plan` writes `buylist.json` (every wanted copy: owned, ordered, buy, and the finish to buy),
