@@ -35,15 +35,17 @@ expired, make any deckdumpster call (`collection_summary` is the cheapest) and r
 | `receive SET` | turns the set's ordered copies to owned |
 
 - `--variants`: every printing of the set code, not only the base set.
-- `--finish F`: the finish the set is finished in. Only a copy in that finish fills a printing.
+- `--finish F`: the finishes the set is finished in. Only a copy in a finish counts for it.
   - `nonfoil` (the default): a foil copy the user owns does not count, and non-foil is bought.
   - `foil` (a full-foil set) or `etched`: likewise in that finish.
-  - `any`: a copy in any finish fills the printing, and non-foil is bought.
-  - `each`: one copy of each finish the printing comes in.
+  - Several finishes add up, by repeating the flag or with commas: `--finish foil --finish
+    nonfoil` (or `--finish foil,nonfoil`) wants one copy in each, a non-foil set and a foil set.
+  - `any`: one copy, in any finish, fills the printing, and non-foil is bought.
+  - `each`: one copy of every finish the printing comes in.
 
-  A printing that does not come in the finish asked for (a foil-only showcase in a non-foil
-  set; a card from before foils in a foil set) is wanted in the finish it does come in, and
-  `plan` names those printings. Pass them on to the user.
+  `any` and `each` go alone. A printing that comes in none of the listed finishes (a foil-only
+  showcase in a non-foil set; a card from before foils in a foil set) is wanted in the finish it
+  does come in, and `plan` names those printings. Pass them on to the user.
 - `--no-basics`: leave the basic lands out.
 
 `plan` writes `buylist.json` (every wanted copy: owned, ordered, buy, and the finish to buy),

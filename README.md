@@ -80,10 +80,11 @@ any copy owned or on order counts wherever it sits. By default it wants the base
 numbering up to the first printing with a treatment (promo, borderless, showcase, extended art,
 booster fun and the like), basic lands included, in non-foil: only a non-foil copy fills a
 printing. `--variants` wants every printing of the set code. `--finish foil` (or `etched`) finishes
-the set in that finish instead, `--finish any` lets a copy in any finish fill a printing, and
-`--finish each` wants one copy of each finish of each printing.
+the set in that finish instead. Finishes listed add up: `--finish foil --finish nonfoil` (or
+`--finish foil,nonfoil`) wants one copy in each. `--finish any` lets one copy in any finish fill a
+printing, and `--finish each` wants one copy of every finish a printing comes in.
 
-    bin/mtg-set-finish plan SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each] [--no-basics]
+    bin/mtg-set-finish plan SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each ...] [--no-basics]
     bin/mtg-set-finish cart tcgplayer DIR
     bin/mtg-set-finish record DIR/buylist.json [--only NAME… | @FILE] [--dry-run]
     bin/mtg-set-finish receive SET
