@@ -72,6 +72,26 @@ splits a batch whose error names none, so every line is either added or reported
 `tcgplayer/massentry-url-from-tcgcsv.sh` builds a link holding a whole TCGplayer set from tcgcsv,
 for measuring links.
 
+## Finishing a set
+
+`mtg-set-cube finish` (run as `bin/mtg-set-finish plan` by the `mtg-set-finish` skill) wants one
+copy of every printing of a set rather than a cube of it. Only the set's own printing counts, and
+any copy owned or on order counts wherever it sits. By default it wants the base set, the main
+numbering up to the first printing with a treatment (promo, borderless, showcase, extended art,
+booster fun and the like), basic lands included; `--variants` wants every printing of the set
+code and `--finishes` one copy of each finish of each printing.
+
+    bin/mtg-set-finish plan SET [--out DIR] [--variants] [--finishes] [--no-basics]
+    bin/mtg-set-finish cart tcgplayer DIR
+    bin/mtg-set-finish record DIR/buylist.json [--only NAME… | @FILE] [--dry-run]
+    bin/mtg-set-finish receive SET
+
+It writes `buylist.json` and one Mass Entry list and link file per finish to buy
+(`tcgplayer.txt` for non-foil, `tcgplayer-foil.txt` for foil), since Mass Entry sets the finish
+for a whole list. A name the set prints more than once goes with its collector number,
+`1 Plains [MKM] 272`, which Mass Entry reads as the card number. `record` adds each copy in the
+finish its row names.
+
 ## Releasing
 
 1. Tag `v<version>` and push the tag; `release.yml` builds `mtg-cube-check` and `mtg-set-cube`

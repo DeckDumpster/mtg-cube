@@ -55,3 +55,18 @@ fn the_set_cube_wrapper_is_executable_and_goes_through_the_launcher() {
         "{body}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_set_finish_wrapper_runs_finish_as_plan_through_the_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = format!("{ROOT}/bin/mtg-set-finish");
+    let meta = fs::metadata(&path).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o111, 0o111);
+    let body = fs::read_to_string(&path).unwrap();
+    assert!(body.contains("set -- finish \"$@\""), "{body}");
+    assert!(
+        body.contains("mtg-cube-check-launch\" --set-cube \"$@\""),
+        "{body}"
+    );
+}

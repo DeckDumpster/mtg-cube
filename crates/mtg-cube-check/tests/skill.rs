@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-const SKILLS: [(&str, &str); 2] = [
+const SKILLS: [(&str, &str); 3] = [
     (
         "mtg-jumpstart-cube",
         include_str!("../../../skills/mtg-jumpstart-cube/SKILL.md"),
@@ -12,6 +12,10 @@ const SKILLS: [(&str, &str); 2] = [
     (
         "mtg-set-cube",
         include_str!("../../../skills/mtg-set-cube/SKILL.md"),
+    ),
+    (
+        "mtg-set-finish",
+        include_str!("../../../skills/mtg-set-finish/SKILL.md"),
     ),
 ];
 
