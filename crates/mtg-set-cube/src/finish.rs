@@ -9,7 +9,10 @@
 //! The base set is the set's main numbering: collector numbers from 1 up to the first printing
 //! with a treatment (a promo, a borderless or showcase or extended-art frame, a booster-fun or
 //! bundle or buy-a-box stamp, or a collector number with a letter in it). Everything after it is
-//! a variant. Measured on deckdumpster's catalog on 2026-12-12, this gives the main set size for
+//! a variant. A set printed all in one treatment runs instead to the first printing that looks
+//! different from its card 1: SOA, a Mystical Archive, is 1–65 inverted showcase, then 66–130 in
+//! another showcase and 131–193 silver-scroll foils. Measured on deckdumpster's catalog on
+//! 2026-12-12, this gives the main set size for
 //! ISD 264, M10 249, LEA 295, 2XM 332, KHM 285, M21 277, DMU 286, ONE 271, MKM 286, WOE 276,
 //! NEO 302, MH3 303, BLB 281, DSK 301, FDN 291 and TDM 291. Scryfall's `printed_size` would say
 //! this outright, but is null for most modern sets.
@@ -31,8 +34,9 @@ const TREATED_FRAMES: [&str; 6] = [
 
 /// Promo types that mark a printing outside the main set. Others (universesbeyond,
 /// startercollection) appear on main-set cards.
-const TREATED_PROMOS: [&str; 14] = [
+const TREATED_PROMOS: [&str; 15] = [
     "boosterfun",
+    "silverscroll",
     "bundle",
     "buyabox",
     "boxtopper",
@@ -117,19 +121,29 @@ impl Printing {
         self.number.parse().ok()
     }
 
-    /// Whether this printing carries a treatment that puts it outside the main set.
+    /// The treatments this printing carries: promo, borderless, and the frame effects and promo
+    /// types that mark an alternate printing. An untreated printing has none.
+    pub fn look(&self) -> (bool, bool, Vec<&str>, Vec<&str>) {
+        fn pick<'a>(xs: &'a [String], keep: &[&str]) -> Vec<&'a str> {
+            let mut v: Vec<&str> = xs
+                .iter()
+                .map(String::as_str)
+                .filter(|x| keep.contains(x))
+                .collect();
+            v.sort();
+            v
+        }
+        (
+            self.promo,
+            self.border == "borderless",
+            pick(&self.frame_effects, &TREATED_FRAMES),
+            pick(&self.promo_types, &TREATED_PROMOS),
+        )
+    }
+
+    /// Whether this printing carries a treatment that puts it outside an ordinary main set.
     pub fn treated(&self) -> bool {
-        self.numeric().is_none()
-            || self.promo
-            || self.border == "borderless"
-            || self
-                .frame_effects
-                .iter()
-                .any(|f| TREATED_FRAMES.contains(&f.as_str()))
-            || self
-                .promo_types
-                .iter()
-                .any(|p| TREATED_PROMOS.contains(&p.as_str()))
+        self.numeric().is_none() || self.look() != (false, false, vec![], vec![])
     }
 
     pub fn is_basic(&self) -> bool {
@@ -154,14 +168,22 @@ impl Printing {
     }
 }
 
-/// The last collector number of the main set: the one before the first treated printing,
-/// counting from 1. `None` when nothing is treated, so every numbered printing is base.
+/// The last collector number of the main set: the one before the first printing that looks
+/// different from the set's first card, counting from 1. In an ordinary set the first card is
+/// untreated, so that is the first treated printing; in a set printed all in one treatment (a
+/// Mystical Archive is borderless showcase throughout) it is the first printing in another.
+/// `None` when every numbered printing looks alike, so every one is base.
 pub fn base_end(printings: &[Printing]) -> Option<u32> {
-    printings
-        .iter()
-        .filter(|p| p.treated())
-        .filter_map(Printing::numeric)
-        .filter(|&n| n >= 1)
+    let numbered = || {
+        printings
+            .iter()
+            .filter_map(|p| p.numeric().filter(|&n| n >= 1).map(|n| (n, p)))
+    };
+    let (_, first) = numbered().min_by_key(|&(n, _)| n)?;
+    let base = first.look();
+    numbered()
+        .filter(|(_, p)| p.look() != base)
+        .map(|(n, _)| n)
         .min()
         .map(|n| n - 1)
 }
@@ -245,6 +267,8 @@ pub struct Want {
     pub finish: Option<String>,
     pub owned: u32,
     pub ordered: u32,
+    /// Outside the base set.
+    pub variant: bool,
 }
 
 impl Want {
@@ -266,7 +290,7 @@ impl Want {
                "printing_id": p.printing_id, "finish": self.buy_finish(),
                "wanted_finish": self.finish.as_deref().unwrap_or("any"),
                "need": 1, "owned": self.owned, "ordered": self.ordered, "buy": self.buy(),
-               "tcg_price": p.tcg_price, "variant": p.treated()})
+               "tcg_price": p.tcg_price, "variant": self.variant})
     }
 }
 
@@ -298,13 +322,13 @@ pub fn wants(
     scope: &Scope,
 ) -> Vec<Want> {
     let end = base_end(printings);
+    let in_base = |p: &Printing| {
+        p.numeric()
+            .is_some_and(|n| n >= 1 && end.is_none_or(|e| n <= e))
+    };
     let mut ps: Vec<&Printing> = printings
         .iter()
-        .filter(|p| {
-            scope.variants
-                || p.numeric()
-                    .is_some_and(|n| n >= 1 && end.is_none_or(|e| n <= e))
-        })
+        .filter(|p| scope.variants || in_base(p))
         .filter(|p| !(scope.no_basics && p.is_basic()))
         .collect();
     ps.sort_by(|a, b| {
@@ -345,6 +369,7 @@ pub fn wants(
                 finish: f,
                 owned,
                 ordered,
+                variant: !in_base(p),
             });
         }
     }
@@ -431,6 +456,33 @@ mod tests {
             base_end(&[zero, p("1", "A")]),
             None,
             "number 0 sits before the set"
+        );
+
+        let archive = |number: &str, name: &str, frames: &[&str], promos: &[&str]| Printing {
+            border: "borderless".into(),
+            frame_effects: frames.iter().map(|f| f.to_string()).collect(),
+            promo_types: promos.iter().map(|f| f.to_string()).collect(),
+            ..p(number, name)
+        };
+        let set = [
+            archive("1", "A", &["inverted", "showcase"], &[]),
+            archive("2", "B", &["showcase", "inverted"], &[]),
+            archive("3", "A", &["showcase"], &[]),
+            archive("5", "A", &["showcase"], &["silverscroll"]),
+        ];
+        assert_eq!(
+            base_end(&set),
+            Some(2),
+            "a set printed all in one treatment runs to the first printing in another"
+        );
+        let all = Scope {
+            variants: true,
+            ..Scope::default()
+        };
+        let w = wants(&set, &BTreeMap::new(), &all);
+        assert_eq!(
+            w.iter().map(|w| w.variant).collect::<Vec<_>>(),
+            [false, false, true, true]
         );
         assert!(
             p("12a", "A").treated(),
