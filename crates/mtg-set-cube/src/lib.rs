@@ -11,6 +11,8 @@
 //! M12 Doom Blade plays the same as an ISD one. The line's preferred printing, the set's own, is
 //! the one bought.
 
+pub mod finish;
+
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
@@ -323,11 +325,20 @@ pub const MAX_URL: usize = 8000;
 
 /// TCGplayer Mass Entry URLs, each at most `max_chars` long, so no one link is too long to open.
 pub fn tcgplayer_urls(lines: &[Line], max_chars: usize) -> Vec<String> {
+    let items: Vec<String> = buy_rows(lines)
+        .iter()
+        .map(|(l, q)| format!("{q} {} [{}]", l.store_name(), l.set))
+        .collect();
+    mass_entry_urls(&items, max_chars)
+}
+
+/// Mass Entry links for these lines (`2 Abbey Griffin [ISD]`), each at most `max_chars` long.
+pub fn mass_entry_urls(items: &[String], max_chars: usize) -> Vec<String> {
     let base = "https://www.tcgplayer.com/massentry?productline=Magic&c=";
     let mut urls = Vec::new();
     let mut cur = String::new();
-    for (l, q) in buy_rows(lines) {
-        let item = enc(&format!("{q} {} [{}]", l.store_name(), l.set));
+    for item in items {
+        let item = enc(item);
         if !cur.is_empty() && base.len() + cur.len() + 6 + item.len() > max_chars {
             urls.push(format!("{base}{cur}"));
             cur.clear();

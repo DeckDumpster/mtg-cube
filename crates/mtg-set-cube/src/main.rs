@@ -44,6 +44,7 @@ use std::time::Duration;
 
 use mtg_cube_check::mcp_client::McpClient as Mcp;
 use mtg_cube_check::site::{self, SITE};
+use mtg_set_cube::finish::{self, Printing, Scope, Want};
 use mtg_set_cube::{self as set_cube, Counts, Line, MAX_URL};
 use serde_json::{Value, json};
 
@@ -148,6 +149,193 @@ fn plan(args: &[String]) -> Result<(), String> {
     write_outputs(&out, &lines)?;
     summary(&lines, &out, do_reserve);
     Ok(())
+}
+
+/// `finish SET`: what finishing the set takes, one copy of each printing, and the buy list.
+fn finish(args: &[String]) -> Result<(), String> {
+    let mut set = None;
+    let mut out = None;
+    let mut scope = Scope::default();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a directory")?)),
+            "--variants" => scope.variants = true,
+            "--finishes" => scope.finishes = true,
+            "--no-basics" => scope.no_basics = true,
+            s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
+            s => set = Some(s.to_lowercase()),
+        }
+    }
+    let set = set.ok_or("finish needs a set code, e.g. dka")?;
+    let out = out.unwrap_or_else(|| PathBuf::from("sets").join(&set));
+
+    let mut m = open()?;
+    let name = set_name(&mut m, &set)?;
+    // The catalog comes in two halves: printings nobody owns, and the rows of copies owned or on
+    // order (one per printing, finish, condition and status).
+    let unowned = set_cube::search_all(&mut m, &format!("s:{set} is:unowned"))?;
+    let copies = set_cube::search_all(&mut m, &format!("s:{set}"))?;
+    let printings: Vec<Printing> = unowned
+        .iter()
+        .chain(&copies)
+        .filter(|r| {
+            r["set_code"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&set))
+        })
+        .filter_map(Printing::from_row)
+        .collect();
+    let copies: Vec<Value> = copies
+        .into_iter()
+        .filter(|r| {
+            r["set_code"]
+                .as_str()
+                .is_some_and(|s| s.eq_ignore_ascii_case(&set))
+        })
+        .collect();
+    let wants = finish::wants(&printings, &finish::holdings(&copies), &scope);
+    if wants.is_empty() {
+        return Err(format!("no printings of {set} in the catalog"));
+    }
+
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    let w = |f: &str, s: String| std::fs::write(out.join(f), s).map_err(|e| format!("{f}: {e}"));
+    let all: Vec<Value> = wants.iter().map(Want::to_json).collect();
+    w(
+        "buylist.json",
+        serde_json::to_string_pretty(&json!({"set": set, "scope": {
+            "variants": scope.variants, "finishes": scope.finishes, "no_basics": scope.no_basics},
+            "cards": all}))
+        .unwrap()
+            + "\n",
+    )?;
+    // Mass Entry sets the finish for a whole list in its Item Options, so each finish gets its
+    // own list and links. Stale files from an earlier run with other options go.
+    let mut finishes: Vec<&str> = wants
+        .iter()
+        .filter(|w| w.buy() > 0)
+        .map(Want::buy_finish)
+        .collect();
+    finishes.sort();
+    finishes.dedup();
+    for f in ["nonfoil", "foil", "etched"] {
+        let (txt, urls) = mass_entry_files(f);
+        let _ = std::fs::remove_file(out.join(&txt));
+        let _ = std::fs::remove_file(out.join(&urls));
+    }
+    for f in &finishes {
+        let lines = finish::mass_entry_lines(&wants, f);
+        let (txt, urls) = mass_entry_files(f);
+        w(&txt, lines.iter().map(|l| format!("{l}\n")).collect())?;
+        w(
+            &urls,
+            set_cube::mass_entry_urls(&lines, MAX_URL).join("\n") + "\n",
+        )?;
+    }
+
+    let base = finish::base_end(&printings);
+    eprintln!(
+        "{name} ({}): base set {}; finishing {}{}{}",
+        set.to_uppercase(),
+        base.map(|n| format!("1–{n}"))
+            .unwrap_or("every numbered card".into()),
+        if scope.variants {
+            "every printing"
+        } else {
+            "the base set"
+        },
+        if scope.finishes {
+            ", one of each finish"
+        } else {
+            ", any finish"
+        },
+        if scope.no_basics { ", no basics" } else { "" },
+    );
+    finish_summary(&wants, &out, &finishes);
+    Ok(())
+}
+
+/// The Mass Entry list and links for one finish: `tcgplayer.txt` for non-foil, as `plan` writes,
+/// and `tcgplayer-foil.txt` and the like for the others.
+fn mass_entry_files(finish: &str) -> (String, String) {
+    if finish == "nonfoil" {
+        ("tcgplayer.txt".into(), "tcgplayer-urls.txt".into())
+    } else {
+        (
+            format!("tcgplayer-{finish}.txt"),
+            format!("tcgplayer-{finish}-urls.txt"),
+        )
+    }
+}
+
+fn finish_summary(wants: &[Want], out: &Path, finishes: &[&str]) {
+    println!(
+        "{:<9} {:>5} {:>5} {:>8} {:>5} {:>10}",
+        "rarity", "want", "own", "ordered", "buy", "TCG mkt"
+    );
+    let mut t = (0, 0, 0, 0, 0.0);
+    for r in ["common", "uncommon", "rare", "mythic", "special", "bonus"] {
+        let ws: Vec<&Want> = wants.iter().filter(|w| w.printing.rarity == r).collect();
+        if ws.is_empty() {
+            continue;
+        }
+        let own = ws.iter().filter(|w| w.owned > 0).count() as u32;
+        let ord = ws.iter().filter(|w| w.owned == 0 && w.ordered > 0).count() as u32;
+        let buy: u32 = ws.iter().map(|w| w.buy()).sum();
+        let tcg: f64 = ws
+            .iter()
+            .map(|w| w.buy() as f64 * w.printing.tcg_price.unwrap_or(0.0))
+            .sum();
+        let n = ws.len() as u32;
+        println!(
+            "{r:<9} {n:>5} {own:>5} {ord:>8} {buy:>5} {:>10}",
+            money(tcg)
+        );
+        t = (t.0 + n, t.1 + own, t.2 + ord, t.3 + buy, t.4 + tcg);
+    }
+    println!(
+        "{:<9} {:>5} {:>5} {:>8} {:>5} {:>10}",
+        "total",
+        t.0,
+        t.1,
+        t.2,
+        t.3,
+        money(t.4)
+    );
+    let unpriced = wants
+        .iter()
+        .filter(|w| w.buy() > 0 && w.printing.tcg_price.is_none())
+        .count();
+    if unpriced > 0 {
+        println!("{unpriced} cards to buy have no TCGplayer price; the total leaves them out");
+    }
+    let mut dear: Vec<&Want> = wants.iter().filter(|w| w.buy() > 0).collect();
+    dear.sort_by(|a, b| {
+        b.printing
+            .tcg_price
+            .unwrap_or(0.0)
+            .total_cmp(&a.printing.tcg_price.unwrap_or(0.0))
+    });
+    println!("dearest to buy:");
+    for w in dear.iter().take(8) {
+        println!(
+            "  {} #{} ({}, {}) {}",
+            w.printing.name,
+            w.printing.number,
+            w.printing.rarity,
+            w.buy_finish(),
+            w.printing.tcg_price.map(money).unwrap_or("—".into())
+        );
+    }
+    for f in finishes {
+        let n = wants
+            .iter()
+            .filter(|w| w.buy() > 0 && w.buy_finish() == *f)
+            .count();
+        println!("{n} to buy in {f}: {}", mass_entry_files(f).0);
+    }
+    println!("→ {}", out.display());
 }
 
 fn write_outputs(out: &Path, lines: &[Line]) -> Result<(), String> {
@@ -337,7 +525,9 @@ fn record(args: &[String]) -> Result<(), String> {
         let name = c["name"].as_str().unwrap_or_default();
         let added = m.call(
             "add_copy",
-            json!({"printing_id": c["printing_id"], "qty": c["buy"], "finish": "nonfoil"}),
+            // A set cube buys non-foil; a finished set buys the finish its row names.
+            json!({"printing_id": c["printing_id"], "qty": c["buy"],
+                   "finish": c["finish"].as_str().unwrap_or("nonfoil")}),
         )?;
         let ids: Vec<i64> = added["copy_ids"]
             .as_array()
@@ -499,10 +689,12 @@ fn main() {
     let r = match args.split_first() {
         Some((c, _)) if c == "bookmarklet" => bookmarklet(),
         Some((c, rest)) if c == "plan" => plan(rest),
+        Some((c, rest)) if c == "finish" => finish(rest),
         Some((c, rest)) if c == "cart" => cart(rest),
         Some((c, rest)) if c == "record" => record(rest),
         Some((c, rest)) if c == "receive" => receive(rest),
         _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]\n       \
+                  mtg-set-cube finish SET [--out DIR] [--variants] [--finishes] [--no-basics]\n       \
                   mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
                   mtg-set-cube receive SET\n       \
                   mtg-set-cube cart tcgplayer|ck DIR\n       \
