@@ -6,9 +6,10 @@ description: Finish a Magic set — one copy of every card of one set — from t
 # Finishing a Magic set
 
 A finished set holds one copy of each printing of the set. By default that is the **base set**,
-the set's main numbering, basic lands included, **in non-foil**. On request it widens to every
-printing under the set's code (showcase, borderless, extended-art and the like), and it can be
-finished in foil instead, in any finish, or in every finish a printing comes in. The `mtg-set-finish` command compares the collection with the set and writes
+the set's main numbering, basic lands included, and **a copy in any finish counts**: owned foils
+and non-foils mix, and what is bought is non-foil. On request it widens to every printing under
+the set's code (showcase, borderless, extended-art and the like), and it can be finished in a
+single finish (a non-foil set, a full-foil set) or in every finish a printing comes in. The `mtg-set-finish` command compares the collection with the set and writes
 the buy list. Your work is the store pages and the choices that belong to the user.
 
 This is not a set cube (the `mtg-set-cube` skill): a set cube is a play cube at several copies of
@@ -36,11 +37,11 @@ expired, make any deckdumpster call (`collection_summary` is the cheapest) and r
 
 - `--variants`: every printing of the set code, not only the base set.
 - `--finish F`: the finishes the set is finished in. Only a copy in a finish counts for it.
-  - `nonfoil` (the default): a foil copy the user owns does not count, and non-foil is bought.
+  - `any` (the default): one copy, in any finish, fills the printing, and non-foil is bought.
+  - `nonfoil`: a non-foil set; a foil copy the user owns does not count.
   - `foil` (a full-foil set) or `etched`: likewise in that finish.
   - Several finishes add up, by repeating the flag or with commas: `--finish foil --finish
     nonfoil` (or `--finish foil,nonfoil`) wants one copy in each, a non-foil set and a foil set.
-  - `any`: one copy, in any finish, fills the printing, and non-foil is bought.
   - `each`: one copy of every finish the printing comes in.
 
   `any` and `each` go alone. A printing that comes in none of the listed finishes (a foil-only

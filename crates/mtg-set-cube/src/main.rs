@@ -267,13 +267,20 @@ fn finish(args: &[String]) -> Result<(), String> {
                 )
             })
             .collect();
-        if !other.is_empty() {
-            eprintln!(
-                "{} printings come in none of {} and are wanted in the finish they come in: {}",
-                other.len(),
+        // A handful are worth naming; a run of variants is a count, with the names in
+        // buylist.json (their `finish` differs from `wanted_finish`).
+        match other.len() {
+            0 => {}
+            n @ 1..=5 => eprintln!(
+                "{n} printings come in none of {} and are wanted in the finish they come in: {}",
                 fs.join(", "),
                 other.join(", ")
-            );
+            ),
+            n => eprintln!(
+                "{n} printings come in none of {} and are wanted in the finish they come in; \
+                 buylist.json names them",
+                fs.join(", ")
+            ),
         }
     }
     finish_summary(&wants, &out, &finishes);

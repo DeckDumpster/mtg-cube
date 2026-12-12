@@ -78,11 +78,10 @@ for measuring links.
 copy of every printing of a set rather than a cube of it. Only the set's own printing counts, and
 any copy owned or on order counts wherever it sits. By default it wants the base set, the main
 numbering up to the first printing with a treatment (promo, borderless, showcase, extended art,
-booster fun and the like), basic lands included, in non-foil: only a non-foil copy fills a
-printing. `--variants` wants every printing of the set code. `--finish foil` (or `etched`) finishes
-the set in that finish instead. Finishes listed add up: `--finish foil --finish nonfoil` (or
-`--finish foil,nonfoil`) wants one copy in each. `--finish any` lets one copy in any finish fill a
-printing, and `--finish each` wants one copy of every finish a printing comes in.
+booster fun and the like), basic lands included, and a copy in any finish fills a printing (what
+is bought is non-foil). `--variants` wants every printing of the set code. `--finish nonfoil`,
+`foil` or `etched` finishes the set in that finish only. Finishes listed add up: `--finish foil --finish nonfoil` (or
+`--finish foil,nonfoil`) wants one copy in each. `--finish each` wants one copy of every finish a printing comes in.
 
     bin/mtg-set-finish plan SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each ...] [--no-basics]
     bin/mtg-set-finish cart tcgplayer DIR

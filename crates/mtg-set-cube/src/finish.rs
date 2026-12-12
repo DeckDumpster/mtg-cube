@@ -167,25 +167,20 @@ pub fn base_end(printings: &[Printing]) -> Option<u32> {
 }
 
 /// Which finish of a printing the finished set holds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Finish {
     /// One copy in each of these finishes (`nonfoil`, `foil`, `etched`); only a copy in the
     /// finish counts for it. A printing that comes in none of them is wanted in the finish it
     /// does come in.
     Listed(Vec<String>),
-    /// One copy in any finish.
+    /// One copy in any finish: the default.
+    #[default]
     Any,
     /// One copy of each finish the printing comes in.
     Each,
 }
 
 const FINISHES: [&str; 3] = ["nonfoil", "foil", "etched"];
-
-impl Default for Finish {
-    fn default() -> Self {
-        Finish::Listed(vec!["nonfoil".into()])
-    }
-}
 
 impl Finish {
     /// Every `--finish` given, each a finish or a comma-separated list of them. The finishes
@@ -236,7 +231,7 @@ impl Finish {
 pub struct Scope {
     /// Every printing of the set code, alternate arts and promos included, not just the base set.
     pub variants: bool,
-    /// The finish wanted: by default non-foil, and only a non-foil copy fills a printing.
+    /// The finish wanted: by default any, so a copy in any finish fills a printing.
     pub finish: Finish,
     /// Leave basic lands out.
     pub no_basics: bool,
@@ -453,25 +448,25 @@ mod tests {
             json!({"printing_id": "A-1", "finish": "nonfoil", "status": "sold", "qty": 4}),
         ];
         let held = holdings(&rows);
-        let base = wants(&set, &held, &Scope::default());
+        let base = wants(
+            &set,
+            &held,
+            &Scope {
+                finish: Finish::Listed(vec!["nonfoil".into()]),
+                ..Scope::default()
+            },
+        );
         assert_eq!(base.len(), 2, "the showcase is no part of the base set");
         assert_eq!(
             (base[0].owned, base[0].buy(), base[0].buy_finish()),
             (0, 1, "nonfoil"),
-            "by default only a non-foil copy fills the line"
+            "with nonfoil, only a non-foil copy fills the line"
         );
-        let any = wants(
-            &set,
-            &held,
-            &Scope {
-                finish: Finish::Any,
-                ..Scope::default()
-            },
-        );
+        let any = wants(&set, &held, &Scope::default());
         assert_eq!(
             (any[0].owned, any[0].buy()),
             (1, 0),
-            "with any, a foil copy fills it"
+            "by default any finish counts, so a foil copy fills it"
         );
         let foil = wants(
             &set,
