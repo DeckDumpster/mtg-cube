@@ -44,7 +44,7 @@ use std::time::Duration;
 
 use mtg_cube_check::mcp_client::McpClient as Mcp;
 use mtg_cube_check::site::{self, SITE};
-use mtg_set_cube::finish::{self, Printing, Scope, Want};
+use mtg_set_cube::finish::{self, Finish, Printing, Scope, Want};
 use mtg_set_cube::{self as set_cube, Counts, Line, MAX_URL};
 use serde_json::{Value, json};
 
@@ -161,7 +161,12 @@ fn finish(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--out" => out = Some(PathBuf::from(it.next().ok_or("--out needs a directory")?)),
             "--variants" => scope.variants = true,
-            "--finishes" => scope.finishes = true,
+            "--finish" => {
+                scope.finish = Finish::parse(
+                    it.next()
+                        .ok_or("--finish needs nonfoil, foil, etched, any or each")?,
+                )?
+            }
             "--no-basics" => scope.no_basics = true,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             s => set = Some(s.to_lowercase()),
@@ -205,7 +210,7 @@ fn finish(args: &[String]) -> Result<(), String> {
     w(
         "buylist.json",
         serde_json::to_string_pretty(&json!({"set": set, "scope": {
-            "variants": scope.variants, "finishes": scope.finishes, "no_basics": scope.no_basics},
+            "variants": scope.variants, "finish": scope.finish.describe(), "no_basics": scope.no_basics},
             "cards": all}))
         .unwrap()
             + "\n",
@@ -236,7 +241,7 @@ fn finish(args: &[String]) -> Result<(), String> {
 
     let base = finish::base_end(&printings);
     eprintln!(
-        "{name} ({}): base set {}; finishing {}{}{}",
+        "{name} ({}): base set {}; finishing {}, {}{}",
         set.to_uppercase(),
         base.map(|n| format!("1–{n}"))
             .unwrap_or("every numbered card".into()),
@@ -245,13 +250,30 @@ fn finish(args: &[String]) -> Result<(), String> {
         } else {
             "the base set"
         },
-        if scope.finishes {
-            ", one of each finish"
-        } else {
-            ", any finish"
-        },
+        scope.finish.describe(),
         if scope.no_basics { ", no basics" } else { "" },
     );
+    if let Finish::One(f) = &scope.finish {
+        let other: Vec<String> = wants
+            .iter()
+            .filter(|w| w.finish.as_deref() != Some(f.as_str()))
+            .map(|w| {
+                format!(
+                    "{} #{} ({})",
+                    w.printing.name,
+                    w.printing.number,
+                    w.buy_finish()
+                )
+            })
+            .collect();
+        if !other.is_empty() {
+            eprintln!(
+                "{} printings do not come in {f} and are wanted in the finish they come in: {}",
+                other.len(),
+                other.join(", ")
+            );
+        }
+    }
     finish_summary(&wants, &out, &finishes);
     Ok(())
 }
@@ -694,7 +716,7 @@ fn main() {
         Some((c, rest)) if c == "record" => record(rest),
         Some((c, rest)) if c == "receive" => receive(rest),
         _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]\n       \
-                  mtg-set-cube finish SET [--out DIR] [--variants] [--finishes] [--no-basics]\n       \
+                  mtg-set-cube finish SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each] [--no-basics]\n       \
                   mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
                   mtg-set-cube receive SET\n       \
                   mtg-set-cube cart tcgplayer|ck DIR\n       \
