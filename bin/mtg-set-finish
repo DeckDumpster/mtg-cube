@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs mtg-set-cube's `finish` for the mtg-set-finish skill, through the same release-pinned
+# launcher: `plan` here is `mtg-set-cube finish`, and cart, record, receive and bookmarklet are
+# mtg-set-cube's own, which read the directory `finish` writes.
+if [ "${1-}" = plan ]; then
+    shift
+    set -- finish "$@"
+fi
+exec "$(dirname "$0")/mtg-cube-check-launch" --set-cube "$@"
