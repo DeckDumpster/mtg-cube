@@ -950,12 +950,12 @@ mod tests {
 
     fn solve(
         shelf: &Shelf,
-        group: Option<&str>,
+        group: Option<i64>,
         packs: &[Value],
         fill: bool,
     ) -> Result<Plan, String> {
         let plan = json!({"packs": packs});
-        let group = group.map(|g| crate::fetch::Packs::Group(g.into()));
+        let group = group.map(crate::fetch::Packs::Group);
         let doc = allocation(shelf, group.as_ref(), Some(&plan))?;
         allocate_value(&doc, fill)
     }

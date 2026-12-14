@@ -5,7 +5,8 @@ description: Build a Magic set cube (every card of one set, by default two of ea
 
 # Magic set cube
 
-A set cube is a deckdumpster cube, "<Set name> Cube". Its list holds every card of the set at a
+A set cube is a deckdumpster cube, known by its **id**. Its name is the owner's label, which they
+may change at will: never find a cube, or decide which cube is which, by its name. Its list holds every card of the set at a
 count per rarity: by default 2 of each common and uncommon, 1 of each rare and mythic, no basic
 lands. deckdumpster builds the list from that rule once and keeps the rule as its source; after
 that the list is what the cube is meant to hold, edited by hand or not. The cube holds the copies
@@ -26,15 +27,22 @@ call (`collection_summary` is the cheapest) and run it again.
 
 | Subcommand | Does |
 |---|---|
-| `plan SET [--out DIR] [--counts C,U,R,M] [--rebuild]` | finds the cube, or creates it with its list built from the rule; reads its breakdown and writes the lists to DIR (default `cubes/SET`). A list claims no copies: this moves none. `--rebuild` regenerates an existing cube's list from the rule |
-| `plan SET --reserve` | the same, and has the cube take every free copy it is short of |
+| `new SET [--name NAME] [--counts C,U,R,M]` | creates a set cube with its list built from the rule and prints its id. A list claims no copies: this moves none |
+| `plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild]` | reads cube ID's breakdown and writes the lists to DIR (default `cubes/SET`). It moves no copy. `--rebuild` regenerates the cube's list from the rule |
+| `plan SET --cube ID --reserve` | the same, and has the cube take every copy it is short of (free, or on order and held by nothing) and give back any reprint it holds |
+| `plan SET --cube ID --any-printing` | lets a reprint from any set fill a line |
 | `cart tcgplayer DIR` / `cart ck DIR` | opens the Mass Entry links, or copies the Card Kingdom list and opens its Deck Builder |
 | `bookmarklet` | prints the batching script as a bookmarklet, for a browser you are not driving |
-| `record DIR/buylist.json [--only NAME… \| @FILE] [--dry-run]` | adds the bought copies to the collection as ordered |
-| `receive SET` | turns the set's ordered copies to owned |
+| `record DIR/buylist.json [--only NAME… \| @FILE] [--dry-run]` | adds the bought copies to the collection as ordered, and the cube the buy list names holds them at once |
+| `receive SET` | turns the set's ordered copies to owned; a cube holding them keeps them |
 
-`plan` writes `buylist.json` (every card: need, held, free, ordered, elsewhere, buy),
-`tcgplayer.txt`, `tcgplayer-urls.txt`, `cardkingdom.txt` and `elsewhere.txt`.
+`plan` writes `buylist.json` (the cube's id, and every card: need, held, free, on order,
+elsewhere, buy), `tcgplayer.txt`, `tcgplayer-urls.txt`, `cardkingdom.txt` and `elsewhere.txt`.
+
+**Which cube.** `plan` needs the cube's id. Use the id the user gave, or one already in this
+conversation or in a buy list `plan` wrote. Otherwise run `list_cubes`, show the user the cubes
+with their ids and source rules, and ask which one; if there is none for the set, offer `new`.
+Never pick one by its name.
 
 When the cube's list was built from other counts than the ones `plan` is given, `plan` says so
 and uses the list as it stands. The list may have been edited on purpose: run `--rebuild` only
@@ -42,34 +50,45 @@ when the user asks for the list to follow the rule again.
 
 ## What counts
 
-deckdumpster decides, and `plan` reports its breakdown of each line:
+`plan` reads deckdumpster's breakdown of each line and reports it:
 
-- **Any printing fills a line**, in any finish: the cube is for play, and a reprint plays the same.
-  The line's preferred printing, the set's own, is the one bought.
-- A copy counts when the cube holds it, when it is owned and free (held by no deck or cube and in
-  no binder), or when it is on order.
+- **Only the set's own printing fills a line**, in any finish. A reprint from another set fills
+  nothing, even one that plays the same, and so does a card reprinted under another name. The
+  user built the cube to have the set. deckdumpster counts any printing toward a line, so its cube
+  page can read a line as full when it is not; trust `plan`. A reprint the cube holds is given
+  back by `plan --reserve`, and `plan` names any it finds. Pass `--any-printing` only when the
+  user says reprints will do.
+- **A line's preferred printing always fills it**, whatever its set. That is how the user keeps
+  one chosen reprint: when they want a particular other printing for a card, set that line's
+  preferred printing to it with `set_cube_line` (same qty), and `plan` counts and buys that
+  printing for the line. Never change a line's preferred printing unless the user asks.
+- A copy counts when the cube holds it, owned or still on order; when it is owned and free (held
+  by no deck or cube and in no binder); or when it is on order and nothing holds it. `--reserve`
+  has the cube take the free and on-order copies it is short of.
 - **Copies another deck or cube holds, and copies in binders, never count.** `elsewhere.txt`
   lists the cards to buy that something else holds, naming the holder. Moving one is the user's
   call: show them the list and never take a copy from another deck or cube yourself.
 
 ## Method
 
-1. **Plan.** Run `plan SET`. Report the summary table (need, have, ordered, buy, TCGplayer market
-   total by rarity), the dearest cards and how many copies `elsewhere.txt` lists. Only the
-   TCGplayer market price is totalled: deckdumpster's Card Kingdom price is not Card Kingdom's
-   retail price, so quote no Card Kingdom total until the user has a Card Kingdom cart.
-2. **Reserve.** Run `plan SET --reserve`. It has the cube take the free copies it lacks in one
-   call, which takes all or nothing. Say what it will reserve before the first run for a set. A
-   later rerun keeps what the cube holds and takes copies that have become free.
+1. **Plan.** Run `plan SET --cube ID`. Report the summary table (need, have, ordered, buy,
+   TCGplayer market total by rarity), the dearest cards, any reprints the cube holds, and how
+   many copies `elsewhere.txt` lists. Only the TCGplayer market price is totalled: deckdumpster's
+   Card Kingdom price is not Card Kingdom's retail price, so quote no Card Kingdom total until the
+   user has a Card Kingdom cart.
+2. **Reserve.** Run `plan SET --cube ID --reserve`. It gives back the reprints the cube holds and
+   has it take the copies it lacks, all or nothing. Say what it will reserve and give back before
+   the first run for a set. A later rerun keeps what the cube holds and takes copies that have
+   become free.
 3. **Cart.** See the next section. Stop before checkout: signing in, paying and placing the order
    are the user's.
 4. **Record.** Once the user says the order is placed, run `record DIR/buylist.json --dry-run`,
    then without `--dry-run`. If the user bought only part of the list (one store's half, or some
    cards dropped), record just those with `--only` and the names, or `--only @FILE` with a file
-   of lines in the Mass Entry form. The next `plan` counts ordered copies and will not buy them
-   twice.
-5. **Receive.** When the cards arrive, run `receive SET`, then `plan SET --reserve` to put them
-   in the cube.
+   of lines in the Mass Entry form. The cube holds the recorded copies from then on, so the next
+   `plan` counts them and will not buy them twice.
+5. **Receive.** When the cards arrive, run `receive SET`. The cube keeps the copies it held on
+   order; nothing else is needed.
 
 ## Filling a TCGplayer cart
 
@@ -129,7 +148,8 @@ script the Deck Builder: a filled-in form submitted by script came back empty.
 The command makes the deckdumpster calls itself. These are the ones you may need directly:
 
 - `collection_summary` (none): the cheapest call, to refresh an expired sign-in.
-- `list_cubes` (none): find the cube by name, with its source rule.
+- `list_cubes` (none): every cube with its id and source rule, to show the user when no id is
+  known.
 - `get_cube` (`id`): read the cube: each line's breakdown (held, free, on order, elsewhere with
   each copy's holder), the copies it holds, `not_on_list`, `buy_list` and the change log.
 - `set_cube_line` (`id`, `oracle_id`, `qty`, `printing_id`): add, change or cut one line when the

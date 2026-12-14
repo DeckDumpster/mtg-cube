@@ -11,12 +11,13 @@ use crate::mcp_client::McpClient;
 use crate::pack::{COLOURS, check_pack_value, identity, is_land_type};
 
 pub trait Source {
-    /// Ids of the decks in `group`, in id order.
-    fn list_group(&self, group: &str) -> Result<Vec<i64>, String>;
-    /// Ids of the decks that are packs of the cube named `cube`, in id order. An unknown cube is
-    /// an error.
-    fn list_cube(&self, cube: &str) -> Result<Vec<i64>, String> {
-        Err(format!("no cube '{cube}'"))
+    /// Ids of the decks in the deck group whose id is `group`, in id order. An unknown group is
+    /// an error naming its id.
+    fn list_group(&self, group: i64) -> Result<Vec<i64>, String>;
+    /// Ids of the decks that are packs of the cube whose id is `cube`, in id order. An unknown
+    /// cube is an error naming its id.
+    fn list_cube(&self, cube: i64) -> Result<Vec<i64>, String> {
+        Err(format!("not found: cube {cube}"))
     }
     /// `get_deck`'s document for deck `id`, its `lines_digest` already verified. An error names
     /// the deck.
@@ -36,18 +37,19 @@ pub struct Printing<'a> {
     pub collector_number: &'a str,
 }
 
-/// Where a set of saved packs comes from: the decks of a deck group, or the packs of a cube.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where a set of saved packs comes from: the decks of a deck group, or the packs of a cube,
+/// each by its deckdumpster id. A name is an owner-editable label and identifies neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packs {
-    Group(String),
-    Cube(String),
+    Group(i64),
+    Cube(i64),
 }
 
 impl std::fmt::Display for Packs {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Packs::Group(name) => write!(f, "group '{name}'"),
-            Packs::Cube(name) => write!(f, "cube '{name}'"),
+            Packs::Group(id) => write!(f, "group {id}"),
+            Packs::Cube(id) => write!(f, "cube {id}"),
         }
     }
 }
@@ -55,9 +57,9 @@ impl std::fmt::Display for Packs {
 impl Packs {
     /// The decks, in id order, however many there are.
     pub fn list(&self, src: &dyn Source) -> Result<Vec<i64>, String> {
-        match self {
-            Packs::Group(name) => src.list_group(name),
-            Packs::Cube(name) => src.list_cube(name),
+        match *self {
+            Packs::Group(id) => src.list_group(id),
+            Packs::Cube(id) => src.list_cube(id),
         }
     }
 }
@@ -406,6 +408,16 @@ pub fn allocation(
     Ok(json!({"unassigned": found.unassigned, "packs": packs}))
 }
 
+/// The `id` of each of these decks, in id order; one with none is the error `missing`.
+fn ids_of(decks: &[Value], missing: &str) -> Result<Vec<i64>, String> {
+    let mut ids = decks
+        .iter()
+        .map(|d| d["id"].as_i64().ok_or_else(|| missing.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    ids.sort();
+    Ok(ids)
+}
+
 /// deckdumpster over its `/mcp`.
 pub struct Site {
     client: RefCell<McpClient>,
@@ -424,45 +436,29 @@ impl Site {
 }
 
 impl Source for Site {
-    fn list_group(&self, group: &str) -> Result<Vec<i64>, String> {
-        let listed = self.call("list_decks", json!({"group": group}))?;
-        let mut ids = listed["decks"]
+    fn list_group(&self, group: i64) -> Result<Vec<i64>, String> {
+        // deckdumpster answers `{"group": {...}, "decks": [...]}`; its decks are read beside the
+        // group, or within it should it ever nest them.
+        let got = self.call("get_group", json!({"id": group}))?;
+        let decks = got["decks"]
             .as_array()
-            .ok_or("list_decks returned no list of decks")?
-            .iter()
-            .map(|d| {
-                d["id"]
-                    .as_i64()
-                    .ok_or("list_decks returned a deck with no id")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.sort();
-        Ok(ids)
+            .or_else(|| got["group"]["decks"].as_array())
+            .ok_or_else(|| format!("get_group returned no list of decks for group {group}"))?;
+        ids_of(
+            decks,
+            &format!("get_group returned a deck of group {group} with no id"),
+        )
     }
 
-    fn list_cube(&self, cube: &str) -> Result<Vec<i64>, String> {
-        let listed = self.call("list_cubes", json!({}))?;
-        let id = listed["cubes"]
+    fn list_cube(&self, cube: i64) -> Result<Vec<i64>, String> {
+        let got = self.call("get_cube", json!({"id": cube}))?;
+        let packs = got["cube"]["packs"]
             .as_array()
-            .ok_or("list_cubes returned no list of cubes")?
-            .iter()
-            .find(|c| c["name"].as_str() == Some(cube))
-            .ok_or_else(|| format!("no cube '{cube}'"))?["id"]
-            .as_i64()
-            .ok_or("list_cubes returned a cube with no id")?;
-        let got = self.call("get_cube", json!({"id": id}))?;
-        let mut ids = got["cube"]["packs"]
-            .as_array()
-            .ok_or("get_cube returned no list of packs")?
-            .iter()
-            .map(|d| {
-                d["id"]
-                    .as_i64()
-                    .ok_or("get_cube returned a pack with no id")
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.sort();
-        Ok(ids)
+            .ok_or_else(|| format!("get_cube returned no list of packs for cube {cube}"))?;
+        ids_of(
+            packs,
+            &format!("get_cube returned a pack of cube {cube} with no id"),
+        )
     }
 
     fn deck(&self, id: i64) -> Result<Value, String> {
@@ -545,7 +541,10 @@ pub fn check_packs(src: &dyn Source, decks: Decks) -> (i32, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loopback::{Behaviour, SESSION, Server, TOKEN};
+    use crate::loopback::{Behaviour, CUBE, SESSION, Server, TOKEN};
+
+    /// The id of the group the loopback server serves.
+    const GROUP: i64 = 12;
     use crate::prod;
 
     /// `check_cube` as Claude Code reaches it, through the stdio server, against the loopback
@@ -578,7 +577,7 @@ mod tests {
     /// Two captures as a group, listed out of id order.
     fn two_decks() -> Behaviour {
         Behaviour {
-            group: ("Verified MBJS".to_string(), vec![19, 15]),
+            group: (GROUP, vec![19, 15]),
             ..Behaviour::with_decks(&[15, 19])
         }
     }
@@ -615,25 +614,39 @@ mod tests {
     #[test]
     fn a_group_is_checked_deck_by_deck() {
         let server = Server::start(two_decks());
-        let (text, is_error) =
-            check_cube(&server, json!({"mode": "pack", "group": "Verified MBJS"}));
+        let (text, is_error) = check_cube(&server, json!({"mode": "pack", "group": GROUP}));
         assert!(!is_error, "{text}");
         let want = [labelled(15), labelled(19)].concat().join("\n");
         assert_eq!(text, want);
+        let asked: Vec<Value> = server
+            .requests()
+            .iter()
+            .filter(|r| r.body["method"] == "tools/call")
+            .map(|r| r.body["params"].clone())
+            .collect();
+        assert_eq!(
+            asked[0],
+            json!({"name": "get_group", "arguments": {"id": GROUP}})
+        );
     }
 
     #[test]
     fn a_cube_is_checked_pack_by_pack() {
         let server = Server::start(two_decks());
-        let (text, is_error) =
-            check_cube(&server, json!({"mode": "pack", "cube": "Verified MBJS"}));
+        let (text, is_error) = check_cube(&server, json!({"mode": "pack", "cube": CUBE}));
         assert!(!is_error, "{text}");
         let want = [labelled(15), labelled(19)].concat().join("\n");
         assert_eq!(text, want);
+        let asked: Vec<String> = server
+            .requests()
+            .iter()
+            .filter_map(|r| r.body["params"]["name"].as_str().map(String::from))
+            .collect();
+        assert!(!asked.iter().any(|t| t == "list_cubes"), "{asked:?}");
 
-        let (text, is_error) = check_cube(&server, json!({"mode": "pack", "cube": "Elsewhere"}));
+        let (text, is_error) = check_cube(&server, json!({"mode": "pack", "cube": 8}));
         assert!(is_error);
-        assert_eq!(text, "no cube 'Elsewhere'");
+        assert_eq!(text, "not found: cube 8");
     }
 
     #[test]
@@ -714,9 +727,14 @@ mod tests {
 
     #[test]
     fn an_empty_group_is_an_error() {
-        let server = Server::start(two_decks());
-        let got = check_cube(&server, json!({"mode": "pack", "group": "No Such Group"}));
-        assert_eq!(got, ("no decks in group 'No Such Group'".to_string(), true));
+        let server = Server::start(Behaviour {
+            group: (GROUP, Vec::new()),
+            ..Behaviour::default()
+        });
+        let got = check_cube(&server, json!({"mode": "pack", "group": GROUP}));
+        assert_eq!(got, (format!("no decks in group {GROUP}"), true));
+        let got = check_cube(&server, json!({"mode": "pack", "group": 99}));
+        assert_eq!(got, ("not found: deck group 99".to_string(), true));
     }
 
     #[test]
@@ -739,7 +757,7 @@ mod tests {
             (format!("deck 35: {expired}"), true)
         );
         assert_eq!(
-            check_cube(&server, json!({"mode": "pack", "group": "Verified MBJS"})),
+            check_cube(&server, json!({"mode": "pack", "group": GROUP})),
             (expired.to_string(), true)
         );
     }
@@ -825,11 +843,11 @@ mod tests {
             .map(|l| json!({"printing_id": l["printing_id"], "qty": l["qty"]}))
             .collect();
         let server = Server::start(Behaviour {
-            group: ("Verified MBJS".to_string(), vec![35]),
+            group: (GROUP, vec![35]),
             searches: vec![json!({"results": rows, "next_cursor": null})],
             ..Behaviour::with_decks(&[35])
         });
-        let got = check_cube(&server, json!({"mode": "copies", "group": "Verified MBJS"}));
+        let got = check_cube(&server, json!({"mode": "copies", "group": GROUP}));
         assert_eq!(got, ("ok".to_string(), false));
     }
 
@@ -862,7 +880,7 @@ mod tests {
         shelf.group = vec![deck];
         let query = "is:unassigned status:owned -t:land id<=wbg";
         shelf.queries.insert(query.to_string(), Vec::new());
-        allocation(&shelf, Some(&Packs::Group(GROUP.into())), None).unwrap();
+        allocation(&shelf, Some(&Packs::Group(GROUP)), None).unwrap();
         assert_eq!(shelf.asked.take(), [query]);
     }
 
@@ -879,7 +897,7 @@ mod tests {
         deck["cards"][&spell]["type_line"] = json!("Sorcery // Land");
         let mut shelf = Shelf::stocked(Vec::new());
         shelf.group = vec![deck];
-        let doc = allocation(&shelf, Some(&Packs::Group(GROUP.into())), None).unwrap();
+        let doc = allocation(&shelf, Some(&Packs::Group(GROUP)), None).unwrap();
         assert_eq!(doc["packs"][0]["picks"].as_array().unwrap().len(), 12);
     }
 
@@ -892,7 +910,7 @@ mod tests {
         }
         let mut shelf = Shelf::stocked(Vec::new());
         shelf.group = vec![deck];
-        let err = allocation(&shelf, Some(&Packs::Group(GROUP.into())), None).unwrap_err();
+        let err = allocation(&shelf, Some(&Packs::Group(GROUP)), None).unwrap_err();
         assert!(
             err.starts_with("deck 35 (Clerics v4 (Jumpstart)) has no coloured spell"),
             "{err}"
@@ -901,11 +919,12 @@ mod tests {
 
     #[test]
     fn nothing_to_allocate_is_an_error_and_not_a_pass() {
-        use crate::recorded::Shelf;
+        use crate::recorded::{GROUP, Shelf};
+        // A shelf whose group holds no deck.
         let shelf = Shelf::stocked(Vec::new());
         assert_eq!(
-            allocation(&shelf, Some(&Packs::Group("No Such Group".into())), None).unwrap_err(),
-            "no decks in group 'No Such Group'"
+            allocation(&shelf, Some(&Packs::Group(GROUP)), None).unwrap_err(),
+            format!("no decks in group {GROUP}")
         );
         let empty = json!({"packs": []});
         let err = allocation(&shelf, None, Some(&empty)).unwrap_err();
