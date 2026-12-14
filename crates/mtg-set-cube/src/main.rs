@@ -1,7 +1,7 @@
 //! mtg-set-cube — build a set cube (2× each common and uncommon, 1× each rare and mythic, no
 //! basics) out of the deckdumpster collection plus a buy list.
 //!
-//!     mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]
+//!     mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing]
 //!     mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME...]
 //!     mtg-set-cube receive SET
 //!     mtg-set-cube cart tcgplayer|ck DIR
@@ -26,9 +26,10 @@
 //!   cardkingdom.txt     Card Kingdom deck-builder text (`2 Abbey Griffin`)
 //!   elsewhere.txt       cards something else holds, which you could move instead of buying
 //! The cube's list is what it is meant to hold, edited by hand or not; `--rebuild` regenerates it
-//! from the rule. With --reserve the cube also takes every free copy it is short of, so no deck
-//! can take them. Rerun it any time: the cube keeps the copies it holds, and the buy list shrinks
-//! as copies arrive.
+//! from the rule. Only the set's own printings fill a line; `--any-printing` lets a reprint fill
+//! one. With --reserve the cube also takes every free copy it is short of, so no deck can take
+//! them, and gives back any reprint it holds that does not count. Rerun it any time: the cube
+//! keeps the copies it holds, and the buy list shrinks as copies arrive.
 //!
 //! `record` adds the buy list's copies to the collection once the order is placed — status
 //! `ordered` by default, so the next `plan` counts them and does not buy them twice. Recording one
@@ -85,6 +86,7 @@ fn plan(args: &[String]) -> Result<(), String> {
     };
     let mut rebuild = false;
     let mut do_reserve = false;
+    let mut any_printing = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -108,6 +110,7 @@ fn plan(args: &[String]) -> Result<(), String> {
             }
             "--rebuild" => rebuild = true,
             "--reserve" => do_reserve = true,
+            "--any-printing" => any_printing = true,
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             s => set = Some(s.to_lowercase()),
         }
@@ -137,13 +140,31 @@ fn plan(args: &[String]) -> Result<(), String> {
         set.to_uppercase(),
         done.map(|d| format!(": {d}")).unwrap_or_default()
     );
-    let mut lines = set_cube::lines(&mut m, id)?;
+    let only = (!any_printing).then_some(set.as_str());
+    let mut lines = set_cube::lines(&mut m, id, only)?;
 
     if do_reserve {
-        let n = set_cube::reserve(&mut m, id, &lines)?;
-        lines = set_cube::lines(&mut m, id)?;
+        let (back, n) = set_cube::reserve(&mut m, id, &lines)?;
+        lines = set_cube::lines(&mut m, id, only)?;
         let held: usize = lines.iter().map(|l| l.held.len()).sum();
-        eprintln!("cube {id} {cube:?} took {n} copies and now holds {held}");
+        eprintln!(
+            "cube {id} {cube:?} gave back {back} copies of other printings, took {n} copies and \
+             now holds {held}"
+        );
+    } else {
+        let off: Vec<String> = lines
+            .iter()
+            .filter(|l| !l.off_set.is_empty())
+            .map(|l| format!("{} × {}", l.off_set.len(), l.name))
+            .collect();
+        if !off.is_empty() {
+            eprintln!(
+                "the cube holds {} copies of other printings, which fill nothing (--reserve gives \
+                 them back): {}",
+                lines.iter().map(|l| l.off_set.len()).sum::<usize>(),
+                off.join(", ")
+            );
+        }
     }
 
     write_outputs(&out, &lines)?;
@@ -724,7 +745,7 @@ fn main() {
         Some((c, rest)) if c == "cart" => cart(rest),
         Some((c, rest)) if c == "record" => record(rest),
         Some((c, rest)) if c == "receive" => receive(rest),
-        _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve]\n       \
+        _ => Err("usage: mtg-set-cube plan SET [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing]\n       \
                   mtg-set-cube finish SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each ...] [--no-basics]\n       \
                   mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
                   mtg-set-cube receive SET\n       \

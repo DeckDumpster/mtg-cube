@@ -59,7 +59,8 @@ Code through planning, reserving, filling a cart and recording the order.
 
 `bin/mtg-set-cube` runs the release-pinned binary through `bin/mtg-cube-check-launch`, as the
 checker runs: it is downloaded on first use and checked against the sha256 pinned there.
-Any printing of a card fills its line. Copies another deck or cube holds, or that sit in binders,
+Only the set's own printing fills a line (`--any-printing` lets a reprint fill one), and
+`plan --reserve` gives back a reprint the cube holds. Copies another deck or cube holds, or that sit in binders,
 never count toward the cube. `elsewhere.txt` lists them, naming the holder, so you can decide
 whether to move any. `plan` creates the cube when there is none and otherwise uses its list as it
 stands, edits included; `--rebuild` regenerates the list from the rule.

@@ -7,9 +7,11 @@
 //! `hold_cube_copies`. deckdumpster breaks each line down (`get_cube`): copies the cube holds,
 //! free copies it could take, copies on order, and copies something else holds — another deck,
 //! another cube or a binder. Those last are listed, so the owner can choose to move one, but never
-//! taken. Any printing of a card fills its line, in any finish: the cube is a play cube, and an
-//! M12 Doom Blade plays the same as an ISD one. The line's preferred printing, the set's own, is
-//! the one bought.
+//! taken. Only the set's own printing fills a line, in any finish: a set cube is the set. A
+//! reprint plays the same, but deckdumpster counts any printing toward a line, so `lines` sets
+//! the others aside, and `reserve` gives back a reprint the cube holds. `lines` with no set
+//! (`plan --any-printing`) counts every printing, as deckdumpster does. The line's preferred
+//! printing, the set's own, is the one bought.
 
 pub mod finish;
 
@@ -74,6 +76,8 @@ pub struct Line {
     pub ordered: u32,
     /// Who holds each copy something else holds: `deck NAME`, `cube NAME` or `binder NAME`.
     pub elsewhere: Vec<String>,
+    /// Copies the cube holds of a printing that does not count: `reserve` gives them back.
+    pub off_set: Vec<Copy>,
 }
 
 impl Line {
@@ -115,7 +119,8 @@ impl Line {
                "printing_id": self.printing_id, "oracle_id": self.oracle_id, "need": self.need,
                "reservable": self.reservable(), "ordered": self.ordered, "buy": self.buy(),
                "tcg_price": self.tcg_price, "ck_price": self.ck_price,
-               "held": copies(&self.held), "free": copies(&self.free), "elsewhere": self.elsewhere})
+               "held": copies(&self.held), "free": copies(&self.free), "elsewhere": self.elsewhere,
+               "off_set": copies(&self.off_set)})
     }
 }
 
@@ -215,24 +220,26 @@ fn holder(c: &Value) -> String {
 }
 
 /// The cube's lines, from `get_cube`'s breakdown and each line's card: a line with no preferred
-/// printing is priced and bought at the printing of one of its copies, where it has one.
-pub fn lines(m: &mut Mcp, cube_id: i64) -> Result<Vec<Line>, String> {
+/// printing is priced and bought at the printing of one of its copies, where it has one. With a
+/// set, only copies of that set's printings count; the others the cube holds are `off_set`.
+pub fn lines(m: &mut Mcp, cube_id: i64, set: Option<&str>) -> Result<Vec<Line>, String> {
     let got = m.call("get_cube", json!({"id": cube_id}))?;
     let raw = got["cube"]["lines"]
         .as_array()
         .ok_or("get_cube returned no lines")?
         .clone();
-    let printing = |l: &Value| -> Option<String> {
-        l["printing_id"]
-            .as_str()
-            .or_else(|| {
-                ["held", "free", "elsewhere", "on_order"]
-                    .iter()
-                    .find_map(|k| l[k][0]["printing_id"].as_str())
-            })
-            .map(String::from)
-    };
-    let mut ids: Vec<String> = raw.iter().filter_map(printing).collect();
+    // Every printing named: each line's own and each of its copies', so a copy's set is known.
+    let mut ids: Vec<String> = raw
+        .iter()
+        .flat_map(|l| {
+            let own = l["printing_id"].as_str().map(String::from);
+            let of_copies = COPY_LISTS
+                .iter()
+                .flat_map(|k| l[*k].as_array().into_iter().flatten())
+                .filter_map(|c| c["printing_id"].as_str().map(String::from));
+            own.into_iter().chain(of_copies).collect::<Vec<_>>()
+        })
+        .collect();
     ids.sort();
     ids.dedup();
     let mut cards: BTreeMap<String, Value> = BTreeMap::new();
@@ -242,38 +249,7 @@ pub fn lines(m: &mut Mcp, cube_id: i64) -> Result<Vec<Line>, String> {
             cards.extend(found.iter().map(|(k, v)| (k.clone(), v.clone())));
         }
     }
-    let mut out: Vec<Line> = raw
-        .iter()
-        .map(|l| {
-            let printing_id = printing(l).unwrap_or_default();
-            let card = cards.get(&printing_id).cloned().unwrap_or(Value::Null);
-            let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
-            Line {
-                name: l["name"]
-                    .as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| s(&card["name"])),
-                layout: card["layout"].as_str().unwrap_or("normal").to_string(),
-                oracle_id: s(&l["oracle_id"]),
-                set: s(&card["set_code"]).to_uppercase(),
-                number: s(&card["collector_number"]),
-                rarity: s(&card["rarity"]),
-                printing_id,
-                tcg_price: price(&card["tcg_price"]),
-                ck_price: price(&card["ck_price"]),
-                need: l["qty"].as_u64().unwrap_or(0) as u32,
-                held: copies(&l["held"]),
-                free: copies(&l["free"]),
-                ordered: l["counts"]["on_order"].as_u64().unwrap_or(0) as u32,
-                elsewhere: l["elsewhere"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(holder)
-                    .collect(),
-            }
-        })
-        .collect();
+    let mut out: Vec<Line> = raw.iter().map(|l| line_of(l, &cards, set)).collect();
     out.sort_by_key(|l| {
         let n: u32 = l
             .number
@@ -287,9 +263,80 @@ pub fn lines(m: &mut Mcp, cube_id: i64) -> Result<Vec<Line>, String> {
     Ok(out)
 }
 
-/// Have the cube take every free copy it is short of. One call, all or nothing. Returns how many
-/// copies it took.
-pub fn reserve(m: &mut Mcp, cube_id: i64, lines: &[Line]) -> Result<u32, String> {
+/// The copy lists `get_cube` gives each line.
+const COPY_LISTS: [&str; 4] = ["held", "free", "elsewhere", "on_order"];
+
+/// One line from its `get_cube` entry and the cards of the printings it names. With a set, a copy
+/// of another set's printing fills nothing: it is left out, or, held, listed as `off_set`.
+fn line_of(l: &Value, cards: &BTreeMap<String, Value>, set: Option<&str>) -> Line {
+    let counts = |c: &Value| -> bool {
+        set.is_none_or(|s| {
+            c["printing_id"]
+                .as_str()
+                .and_then(|p| cards.get(p))
+                .and_then(|card| card["set_code"].as_str())
+                .is_some_and(|code| code.eq_ignore_ascii_case(s))
+        })
+    };
+    let list = |k: &str, keep: bool| -> Vec<Value> {
+        l[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter(|c| counts(c) == keep)
+            .cloned()
+            .collect()
+    };
+    let printing_id = l["printing_id"]
+        .as_str()
+        .map(String::from)
+        .or_else(|| {
+            COPY_LISTS.iter().find_map(|k| {
+                list(k, true)
+                    .first()
+                    .and_then(|c| c["printing_id"].as_str().map(String::from))
+            })
+        })
+        .unwrap_or_default();
+    let card = cards.get(&printing_id).cloned().unwrap_or(Value::Null);
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    Line {
+        name: l["name"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| s(&card["name"])),
+        layout: card["layout"].as_str().unwrap_or("normal").to_string(),
+        oracle_id: s(&l["oracle_id"]),
+        set: s(&card["set_code"]).to_uppercase(),
+        number: s(&card["collector_number"]),
+        rarity: s(&card["rarity"]),
+        printing_id,
+        tcg_price: price(&card["tcg_price"]),
+        ck_price: price(&card["ck_price"]),
+        need: l["qty"].as_u64().unwrap_or(0) as u32,
+        held: copies(&Value::from(list("held", true))),
+        free: copies(&Value::from(list("free", true))),
+        ordered: match set {
+            None => l["counts"]["on_order"].as_u64().unwrap_or(0) as u32,
+            Some(_) => list("on_order", true).len() as u32,
+        },
+        elsewhere: list("elsewhere", true).iter().map(holder).collect(),
+        off_set: copies(&Value::from(list("held", false))),
+    }
+}
+
+/// Have the cube give back every copy it holds that does not count (`off_set`) and take every
+/// free copy it is short of. Returns how many copies it gave back and how many it took.
+pub fn reserve(m: &mut Mcp, cube_id: i64, lines: &[Line]) -> Result<(u32, u32), String> {
+    let back: Vec<i64> = lines
+        .iter()
+        .flat_map(|l| l.off_set.iter().map(|c| c.copy_id))
+        .collect();
+    if !back.is_empty() {
+        m.call(
+            "release_cube_copies",
+            json!({"id": cube_id, "copy_ids": back}),
+        )?;
+    }
     let ids: Vec<i64> = lines
         .iter()
         .flat_map(|l| l.to_take().iter().map(|c| c.copy_id))
@@ -297,7 +344,7 @@ pub fn reserve(m: &mut Mcp, cube_id: i64, lines: &[Line]) -> Result<u32, String>
     if !ids.is_empty() {
         m.call("hold_cube_copies", json!({"id": cube_id, "copy_ids": ids}))?;
     }
-    Ok(ids.len() as u32)
+    Ok((back.len() as u32, ids.len() as u32))
 }
 
 /// Lines to buy, as "qty name" rows.
@@ -404,6 +451,7 @@ mod tests {
             free: vec![],
             ordered: 0,
             elsewhere: vec![],
+            off_set: vec![],
         }
     }
 
@@ -479,6 +527,35 @@ mod tests {
             urls[0].contains("2%20Card%27s%20Name%20Number%200%20%5BISD%5D"),
             "an apostrophe is encoded: {}",
             &urls[0][..120]
+        );
+    }
+
+    #[test]
+    fn only_the_sets_own_printing_fills_a_line_and_a_held_reprint_is_set_aside() {
+        let cards: BTreeMap<String, Value> = [("own", "isd"), ("re", "fdn")]
+            .into_iter()
+            .map(|(p, set)| (p.to_string(), json!({"set_code": set, "rarity": "common"})))
+            .collect();
+        let c = |id: i64, p: &str| json!({"copy_id": id, "printing_id": p, "finish": "nonfoil"});
+        let entry = json!({
+            "name": "A", "oracle_id": "a", "qty": 2, "printing_id": "own",
+            "held": [c(1, "own"), c(2, "re")],
+            "free": [c(3, "re")],
+            "on_order": [c(4, "re")],
+            "elsewhere": [],
+            "counts": {"on_order": 1},
+        });
+        let l = line_of(&entry, &cards, Some("isd"));
+        assert_eq!(l.held.iter().map(|c| c.copy_id).collect::<Vec<_>>(), [1]);
+        assert_eq!(l.off_set.iter().map(|c| c.copy_id).collect::<Vec<_>>(), [2]);
+        assert!(l.free.is_empty());
+        assert_eq!((l.ordered, l.buy()), (0, 1));
+        assert_eq!(l.set, "ISD");
+
+        let any = line_of(&entry, &cards, None);
+        assert_eq!(
+            (any.held.len(), any.off_set.len(), any.ordered, any.buy()),
+            (2, 0, 1, 0)
         );
     }
 }

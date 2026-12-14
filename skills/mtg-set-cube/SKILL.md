@@ -27,7 +27,8 @@ call (`collection_summary` is the cheapest) and run it again.
 | Subcommand | Does |
 |---|---|
 | `plan SET [--out DIR] [--counts C,U,R,M] [--rebuild]` | finds the cube, or creates it with its list built from the rule; reads its breakdown and writes the lists to DIR (default `cubes/SET`). A list claims no copies: this moves none. `--rebuild` regenerates an existing cube's list from the rule |
-| `plan SET --reserve` | the same, and has the cube take every free copy it is short of |
+| `plan SET --reserve` | the same, and has the cube take every free copy it is short of and give back any reprint it holds |
+| `plan SET --any-printing` | lets a reprint from any set fill a line |
 | `cart tcgplayer DIR` / `cart ck DIR` | opens the Mass Entry links, or copies the Card Kingdom list and opens its Deck Builder |
 | `bookmarklet` | prints the batching script as a bookmarklet, for a browser you are not driving |
 | `record DIR/buylist.json [--only NAME… \| @FILE] [--dry-run]` | adds the bought copies to the collection as ordered |
@@ -42,10 +43,14 @@ when the user asks for the list to follow the rule again.
 
 ## What counts
 
-deckdumpster decides, and `plan` reports its breakdown of each line:
+`plan` reads deckdumpster's breakdown of each line and reports it:
 
-- **Any printing fills a line**, in any finish: the cube is for play, and a reprint plays the same.
-  The line's preferred printing, the set's own, is the one bought.
+- **Only the set's own printing fills a line**, in any finish. A reprint from another set fills
+  nothing, even one that plays the same, and so does a card reprinted under another name. The
+  user built the cube to have the set. deckdumpster counts any printing toward a line, so its cube
+  page can read a line as full when it is not; trust `plan`. A reprint the cube holds is given
+  back by `plan --reserve`, and `plan` names any it finds. Pass `--any-printing` only when the
+  user says reprints will do.
 - A copy counts when the cube holds it, when it is owned and free (held by no deck or cube and in
   no binder), or when it is on order.
 - **Copies another deck or cube holds, and copies in binders, never count.** `elsewhere.txt`
