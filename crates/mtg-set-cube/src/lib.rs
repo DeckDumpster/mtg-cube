@@ -275,15 +275,18 @@ pub fn lines(m: &mut Mcp, cube_id: i64, set: Option<&str>) -> Result<Vec<Line>, 
 const COPY_LISTS: [&str; 5] = ["held", "held_on_order", "free", "elsewhere", "on_order"];
 
 /// One line from its `get_cube` entry and the cards of the printings it names. With a set, a copy
-/// of another set's printing fills nothing: it is left out, or, held, listed as `off_set`.
+/// of another set's printing fills nothing: it is left out, or, held, listed as `off_set`. The
+/// exception is the line's own preferred printing, which always fills it: a list builds each line
+/// at the set's printing, so a line preferring another is one the owner chose by hand.
 fn line_of(l: &Value, cards: &BTreeMap<String, Value>, set: Option<&str>) -> Line {
+    let preferred = l["printing_id"].as_str();
     let counts = |c: &Value| -> bool {
+        let p = c["printing_id"].as_str();
         set.is_none_or(|s| {
-            c["printing_id"]
-                .as_str()
-                .and_then(|p| cards.get(p))
-                .and_then(|card| card["set_code"].as_str())
-                .is_some_and(|code| code.eq_ignore_ascii_case(s))
+            (p.is_some() && p == preferred)
+                || p.and_then(|p| cards.get(p))
+                    .and_then(|card| card["set_code"].as_str())
+                    .is_some_and(|code| code.eq_ignore_ascii_case(s))
         })
     };
     let list = |k: &str, keep: bool| -> Vec<Value> {
@@ -579,6 +582,17 @@ mod tests {
         assert!(l.free.is_empty() && l.on_order.is_empty());
         assert_eq!((l.ordered(), l.buy()), (1, 0));
         assert_eq!(l.set, "ISD");
+
+        let mut chosen = entry.clone();
+        chosen["printing_id"] = json!("re");
+        let c = line_of(&chosen, &cards, Some("isd"));
+        assert_eq!(
+            (ids(&c.held), ids(&c.free), ids(&c.on_order)),
+            (vec![1, 2, 5, 6], vec![3], vec![4]),
+            "a line preferring another set's printing is filled by it too"
+        );
+        assert!(c.off_set.is_empty());
+        assert_eq!(c.set, "FDN", "and buys it");
 
         let mut any = line_of(&entry, &cards, None);
         any.need = 6;

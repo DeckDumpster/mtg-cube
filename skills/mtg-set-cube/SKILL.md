@@ -58,6 +58,10 @@ when the user asks for the list to follow the rule again.
   page can read a line as full when it is not; trust `plan`. A reprint the cube holds is given
   back by `plan --reserve`, and `plan` names any it finds. Pass `--any-printing` only when the
   user says reprints will do.
+- **A line's preferred printing always fills it**, whatever its set. That is how the user keeps
+  one chosen reprint: when they want a particular other printing for a card, set that line's
+  preferred printing to it with `set_cube_line` (same qty), and `plan` counts and buys that
+  printing for the line. Never change a line's preferred printing unless the user asks.
 - A copy counts when the cube holds it, owned or still on order; when it is owned and free (held
   by no deck or cube and in no binder); or when it is on order and nothing holds it. `--reserve`
   has the cube take the free and on-order copies it is short of.
