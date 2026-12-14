@@ -63,7 +63,9 @@ the answer; otherwise run the base set.
 - A copy on order counts, so the next `plan` does not buy it twice.
 - **The base set** runs from collector number 1 up to the first printing with a treatment: a
   promo, a borderless, showcase, extended-art or inverted frame, a booster-fun, bundle or
-  buy-a-box stamp. A collector number with a letter in it is always a variant. `plan` prints the
+  buy-a-box stamp. A set printed all in one treatment (a Mystical Archive is borderless
+  showcase throughout) runs instead up to the first printing that looks different from its
+  card 1. A collector number with a letter in it is always a variant. `plan` prints the
   range it used; if it looks wrong for a set (the set's main numbering is printed on its cards),
   tell the user and offer `--variants`.
 
