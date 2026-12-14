@@ -325,7 +325,8 @@ mod tests {
     use crate::fetch::{self, Printing, Source};
     use crate::prod;
 
-    const GROUP: &str = "Test Cube";
+    /// The id of the group a [`Fixture`] serves.
+    const GROUP: i64 = 3;
 
     /// A group of edited prod captures, with the owned copies `search_cards` answers with.
     struct Fixture {
@@ -347,7 +348,7 @@ mod tests {
             Err(format!("a cube check looked up {ids:?}"))
         }
 
-        fn list_group(&self, group: &str) -> Result<Vec<i64>, String> {
+        fn list_group(&self, group: i64) -> Result<Vec<i64>, String> {
             let ids = self.decks.iter().map(|d| d["deck"]["id"].as_i64().unwrap());
             Ok(if group == GROUP {
                 ids.collect()
@@ -470,7 +471,7 @@ mod tests {
     fn run(mode: &str, src: &Fixture) -> (i32, String) {
         let (text, is_error) = check(mode, src);
         let mode = super::Mode::from_name(mode).unwrap();
-        let (code, cli) = super::check_group(src, mode, &super::Packs::Group(GROUP.into()));
+        let (code, cli) = super::check_group(src, mode, &super::Packs::Group(GROUP));
         assert_eq!((&cli, code == 2), (&text, is_error));
         (code, text)
     }
@@ -751,7 +752,7 @@ mod tests {
     fn cube_mode_refuses_an_empty_group() {
         let src = Fixture::of(Vec::new());
         for mode in ["cube", "copies"] {
-            let want = "group 'Test Cube' has no decks".to_string();
+            let want = format!("group {GROUP} has no decks");
             assert_eq!(check(mode, &src), (want, true));
             assert_eq!(run(mode, &src).0, 2);
         }
@@ -811,17 +812,17 @@ mod tests {
     }
 
     #[test]
-    fn cube_and_copies_are_named_by_group_or_cube_alone() {
+    fn cube_and_copies_are_identified_by_group_or_cube_alone() {
         let src = Fixture::of(clean());
         for mode in ["cube", "copies"] {
             let want = format!(
-                "{mode} checks a group or cube: name it by `group` or `cube`, without `deck_ids`"
+                "{mode} checks a group or cube: identify it by `group` or `cube`, without `deck_ids`"
             );
             for args in [
                 json!({"mode": mode}),
                 json!({"mode": mode, "deck_ids": [19]}),
                 json!({"mode": mode, "deck_ids": [19], "group": GROUP}),
-                json!({"mode": mode, "deck_ids": [19], "cube": GROUP}),
+                json!({"mode": mode, "deck_ids": [19], "cube": 7}),
             ] {
                 assert_eq!(
                     crate::mcp::check_cube(&args, &src),

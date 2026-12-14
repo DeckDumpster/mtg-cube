@@ -68,12 +68,14 @@ pub struct Line {
     pub tcg_price: Option<f64>,
     pub ck_price: Option<f64>,
     pub need: u32,
-    /// Copies the cube holds.
+    /// Copies the cube holds, owned or on order.
     pub held: Vec<Copy>,
+    /// How many of `held` are still on order.
+    pub held_ordered: u32,
     /// Owned copies nothing holds: the cube may take these.
     pub free: Vec<Copy>,
-    /// Copies on order that nothing else holds: they count, but cannot be held until owned.
-    pub ordered: u32,
+    /// Copies on order that nothing holds: the cube may take these too.
+    pub on_order: Vec<Copy>,
     /// Who holds each copy something else holds: `deck NAME`, `cube NAME` or `binder NAME`.
     pub elsewhere: Vec<String>,
     /// Copies the cube holds of a printing that does not count: `reserve` gives them back.
@@ -97,17 +99,23 @@ impl Line {
     fn held_count(&self) -> u32 {
         (self.held.len() as u32).min(self.need)
     }
-    /// The free copies the cube should take: as many as the line is short.
-    pub fn to_take(&self) -> &[Copy] {
+    /// The copies the cube should take, as many as the line is short: free copies first, then
+    /// copies on order that nothing holds.
+    pub fn to_take(&self) -> Vec<&Copy> {
         let short = self.need.saturating_sub(self.held_count()) as usize;
-        &self.free[..short.min(self.free.len())]
+        self.free.iter().chain(&self.on_order).take(short).collect()
     }
     /// Copies the cube holds once it has taken what it should.
     pub fn reservable(&self) -> u32 {
         self.held_count() + self.to_take().len() as u32
     }
+    /// How many of those are still on order.
+    pub fn ordered(&self) -> u32 {
+        let taken = self.to_take().len().saturating_sub(self.free.len()) as u32;
+        self.held_ordered.min(self.held_count()) + taken
+    }
     pub fn buy(&self) -> u32 {
-        self.need.saturating_sub(self.reservable() + self.ordered)
+        self.need.saturating_sub(self.reservable())
     }
     pub fn to_json(&self) -> Value {
         let copies = |v: &[Copy]| -> Value {
@@ -117,9 +125,10 @@ impl Line {
         };
         json!({"name": self.name, "set": self.set, "number": self.number, "rarity": self.rarity,
                "printing_id": self.printing_id, "oracle_id": self.oracle_id, "need": self.need,
-               "reservable": self.reservable(), "ordered": self.ordered, "buy": self.buy(),
+               "reservable": self.reservable(), "ordered": self.ordered(), "buy": self.buy(),
                "tcg_price": self.tcg_price, "ck_price": self.ck_price,
-               "held": copies(&self.held), "free": copies(&self.free), "elsewhere": self.elsewhere,
+               "held": copies(&self.held), "free": copies(&self.free),
+               "on_order": copies(&self.on_order), "elsewhere": self.elsewhere,
                "off_set": copies(&self.off_set)})
     }
 }
@@ -148,15 +157,17 @@ fn price(v: &Value) -> Option<f64> {
         .or_else(|| v.as_f64())
 }
 
-/// The cube of this name, if there is one: its id and source rule.
-pub fn find_cube(m: &mut Mcp, name: &str) -> Result<Option<(i64, Value)>, String> {
+/// The source rule of cube `id`, null when its list was not generated. A cube is found by its id
+/// only: its name is the owner's label and means nothing here.
+pub fn source_rule(m: &mut Mcp, id: i64) -> Result<Value, String> {
     let listed = m.call("list_cubes", json!({}))?;
-    Ok(listed["cubes"]
+    listed["cubes"]
         .as_array()
         .ok_or("list_cubes returned no list of cubes")?
         .iter()
-        .find(|c| c["name"].as_str() == Some(name))
-        .and_then(|c| Some((c["id"].as_i64()?, c["source_rule"].clone()))))
+        .find(|c| c["id"].as_i64() == Some(id))
+        .map(|c| c["source_rule"].clone())
+        .ok_or(format!("no cube {id}"))
 }
 
 /// The rule `build_cube_list` keeps for a set at these counts, without basic lands.
@@ -164,35 +175,32 @@ pub fn rule(set: &str, counts: &Counts) -> Value {
     json!({"set_code": set.to_lowercase(), "no_basics": true, "qty": counts.to_json()})
 }
 
-/// The cube for `set`, created with its list built from the rule when there is none, and its list
-/// rebuilt when `rebuild` is set. A list claims no copies, so neither touches the collection.
-/// Returns the cube's id and what was done to it, if anything.
-pub fn ensure_cube(
+/// Generate cube `id`'s list from the set rule, replacing it. A list claims no copies, so this
+/// touches nothing in the collection.
+pub fn build_list(m: &mut Mcp, id: i64, set: &str, counts: &Counts) -> Result<(), String> {
+    let mut args = rule(set, counts);
+    args["id"] = json!(id);
+    m.call("build_cube_list", args)?;
+    Ok(())
+}
+
+/// Create a cube named `name` with its list built from the set rule. Returns its id.
+pub fn create(
     m: &mut Mcp,
     name: &str,
     description: &str,
     set: &str,
     counts: &Counts,
-    rebuild: bool,
-) -> Result<(i64, Option<&'static str>), String> {
-    let (id, done) = match find_cube(m, name)? {
-        Some((id, _)) if !rebuild => return Ok((id, None)),
-        Some((id, _)) => (id, "rebuilt its list"),
-        None => {
-            let made = m.call(
-                "create_cube",
-                json!({"name": name, "description": description}),
-            )?;
-            let id = made["cube"]["id"]
-                .as_i64()
-                .ok_or(format!("create_cube: no id in {made}"))?;
-            (id, "created it")
-        }
-    };
-    let mut args = rule(set, counts);
-    args["id"] = json!(id);
-    m.call("build_cube_list", args)?;
-    Ok((id, Some(done)))
+) -> Result<i64, String> {
+    let made = m.call(
+        "create_cube",
+        json!({"name": name, "description": description}),
+    )?;
+    let id = made["cube"]["id"]
+        .as_i64()
+        .ok_or(format!("create_cube: no id in {made}"))?;
+    build_list(m, id, set, counts)?;
+    Ok(id)
 }
 
 fn copies(v: &Value) -> Vec<Copy> {
@@ -264,7 +272,7 @@ pub fn lines(m: &mut Mcp, cube_id: i64, set: Option<&str>) -> Result<Vec<Line>, 
 }
 
 /// The copy lists `get_cube` gives each line.
-const COPY_LISTS: [&str; 4] = ["held", "free", "elsewhere", "on_order"];
+const COPY_LISTS: [&str; 5] = ["held", "held_on_order", "free", "elsewhere", "on_order"];
 
 /// One line from its `get_cube` entry and the cards of the printings it names. With a set, a copy
 /// of another set's printing fills nothing: it is left out, or, held, listed as `off_set`.
@@ -313,14 +321,16 @@ fn line_of(l: &Value, cards: &BTreeMap<String, Value>, set: Option<&str>) -> Lin
         tcg_price: price(&card["tcg_price"]),
         ck_price: price(&card["ck_price"]),
         need: l["qty"].as_u64().unwrap_or(0) as u32,
-        held: copies(&Value::from(list("held", true))),
+        held: copies(&Value::from(
+            [list("held", true), list("held_on_order", true)].concat(),
+        )),
+        held_ordered: list("held_on_order", true).len() as u32,
         free: copies(&Value::from(list("free", true))),
-        ordered: match set {
-            None => l["counts"]["on_order"].as_u64().unwrap_or(0) as u32,
-            Some(_) => list("on_order", true).len() as u32,
-        },
+        on_order: copies(&Value::from(list("on_order", true))),
         elsewhere: list("elsewhere", true).iter().map(holder).collect(),
-        off_set: copies(&Value::from(list("held", false))),
+        off_set: copies(&Value::from(
+            [list("held", false), list("held_on_order", false)].concat(),
+        )),
     }
 }
 
@@ -339,7 +349,7 @@ pub fn reserve(m: &mut Mcp, cube_id: i64, lines: &[Line]) -> Result<(u32, u32), 
     }
     let ids: Vec<i64> = lines
         .iter()
-        .flat_map(|l| l.to_take().iter().map(|c| c.copy_id))
+        .flat_map(|l| l.to_take().into_iter().map(|c| c.copy_id))
         .collect();
     if !ids.is_empty() {
         m.call("hold_cube_copies", json!({"id": cube_id, "copy_ids": ids}))?;
@@ -448,8 +458,9 @@ mod tests {
             ck_price: None,
             need,
             held: vec![],
+            held_ordered: 0,
             free: vec![],
-            ordered: 0,
+            on_order: vec![],
             elsewhere: vec![],
             off_set: vec![],
         }
@@ -473,7 +484,7 @@ mod tests {
         let mut l = line("Abbey Griffin", "normal", 2);
         l.held = vec![copy(1)];
         l.free = vec![copy(2), copy(3), copy(4)];
-        assert_eq!(l.to_take(), [copy(2)]);
+        assert_eq!(l.to_take(), [&copy(2)]);
         assert_eq!(l.reservable(), 2);
         assert_eq!(l.buy(), 0);
 
@@ -484,11 +495,27 @@ mod tests {
         assert_eq!((over.reservable(), over.buy()), (1, 0));
 
         let mut short = line("Doomed Traveler", "normal", 2);
-        short.ordered = 1;
+        short.on_order = vec![copy(8)];
         assert_eq!(
-            short.buy(),
-            1,
+            short.to_take(),
+            [&copy(8)],
+            "the cube takes a copy on order"
+        );
+        assert_eq!(
+            (short.buy(), short.ordered()),
+            (1, 1),
             "an ordered copy counts and is not bought twice"
+        );
+
+        let mut mixed = line("Moan of the Unhallowed", "normal", 3);
+        mixed.held = vec![copy(9), copy(10)];
+        mixed.held_ordered = 1;
+        mixed.free = vec![copy(11)];
+        mixed.on_order = vec![copy(12)];
+        assert_eq!(mixed.to_take(), [&copy(11)], "a free copy is taken first");
+        assert_eq!(
+            (mixed.reservable(), mixed.ordered(), mixed.buy()),
+            (3, 1, 0)
         );
         short.elsewhere = vec!["deck Avarice".into(); 3];
         assert_eq!(
@@ -540,22 +567,22 @@ mod tests {
         let entry = json!({
             "name": "A", "oracle_id": "a", "qty": 2, "printing_id": "own",
             "held": [c(1, "own"), c(2, "re")],
+            "held_on_order": [c(5, "own"), c(6, "re")],
             "free": [c(3, "re")],
             "on_order": [c(4, "re")],
             "elsewhere": [],
-            "counts": {"on_order": 1},
         });
+        let ids = |v: &[Copy]| v.iter().map(|c| c.copy_id).collect::<Vec<_>>();
         let l = line_of(&entry, &cards, Some("isd"));
-        assert_eq!(l.held.iter().map(|c| c.copy_id).collect::<Vec<_>>(), [1]);
-        assert_eq!(l.off_set.iter().map(|c| c.copy_id).collect::<Vec<_>>(), [2]);
-        assert!(l.free.is_empty());
-        assert_eq!((l.ordered, l.buy()), (0, 1));
+        assert_eq!(ids(&l.held), [1, 5], "a copy held on order fills the line");
+        assert_eq!(ids(&l.off_set), [2, 6]);
+        assert!(l.free.is_empty() && l.on_order.is_empty());
+        assert_eq!((l.ordered(), l.buy()), (1, 0));
         assert_eq!(l.set, "ISD");
 
-        let any = line_of(&entry, &cards, None);
-        assert_eq!(
-            (any.held.len(), any.off_set.len(), any.ordered, any.buy()),
-            (2, 0, 1, 0)
-        );
+        let mut any = line_of(&entry, &cards, None);
+        any.need = 6;
+        assert_eq!((ids(&any.held), any.off_set.len()), (vec![1, 2, 5, 6], 0));
+        assert_eq!((any.reservable(), any.ordered(), any.buy()), (6, 3, 0));
     }
 }

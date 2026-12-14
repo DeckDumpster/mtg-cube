@@ -12,6 +12,8 @@ use crate::prod;
 
 pub const TOKEN: &str = "tok-loopback";
 pub const SESSION: &str = "session-1";
+/// The id of the one cube `get_cube` knows.
+pub const CUBE: i64 = 7;
 
 /// An event stream that never replies: what it does instead.
 #[derive(Clone, Copy, Debug)]
@@ -41,9 +43,9 @@ pub struct Behaviour {
     pub searches: Vec<Value>,
     /// What `get_cards` answers.
     pub cards: Option<Value>,
-    /// The one group `list_decks` knows, and its deck ids in the order served. It is also the
-    /// one cube `list_cubes` knows, with these decks as its packs.
-    pub group: (String, Vec<i64>),
+    /// The id of the one group `get_group` knows, and its deck ids in the order served. Its
+    /// decks are also the packs of the one cube `get_cube` knows, [`CUBE`].
+    pub group: (i64, Vec<i64>),
 }
 
 impl Behaviour {
@@ -215,25 +217,27 @@ fn call(params: &Value, behaviour: &Behaviour) -> Value {
             .iter()
             .find(|d| d["deck"]["id"] == args["id"])
             .cloned(),
-        Some("list_decks") => {
+        // As deckdumpster answers: the group, and its decks beside it.
+        Some("get_group") => {
             let (group, ids) = &behaviour.group;
-            let ids: &[i64] = if args["group"] == json!(group) {
-                ids
-            } else {
-                &[]
-            };
-            Some(json!({"decks": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}))
+            if args["id"] != *group {
+                return refusal(&format!("not found: deck group {}", args["id"]));
+            }
+            let decks: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+            Some(json!({"group": {"id": group, "name": "Packs"}, "decks": decks}))
         }
-        // The group doubles as the one cube, id 7, whose packs are the group's decks.
-        Some("list_cubes") => Some(json!({"cubes": [{"id": 7, "name": behaviour.group.0}]})),
-        Some("get_cube") if args["id"] == 7 => {
+        // The group's decks are also the packs of the one cube.
+        Some("get_cube") => {
+            if args["id"] != CUBE {
+                return refusal(&format!("not found: cube {}", args["id"]));
+            }
             let packs: Vec<Value> = behaviour
                 .group
                 .1
                 .iter()
                 .map(|id| json!({"id": id}))
                 .collect();
-            Some(json!({"cube": {"id": 7, "name": behaviour.group.0, "packs": packs}}))
+            Some(json!({"cube": {"id": CUBE, "name": "Packs", "packs": packs}}))
         }
         Some("get_cards") => behaviour.cards.clone(),
         Some("search_cards") => match &args["cursor"] {
@@ -248,7 +252,7 @@ fn call(params: &Value, behaviour: &Behaviour) -> Value {
         _ => None,
     };
     let Some(value) = value else {
-        return json!({"content": [{"type": "text", "text": "deck not found"}], "isError": true});
+        return refusal("deck not found");
     };
     let mut result = json!({
         "content": [{"type": "text", "text": value.to_string()}],
@@ -258,4 +262,9 @@ fn call(params: &Value, behaviour: &Behaviour) -> Value {
         result["structuredContent"] = value;
     }
     result
+}
+
+/// A tool result that is an error with this text.
+fn refusal(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": true})
 }

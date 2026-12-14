@@ -8,33 +8,36 @@ use mtg_cube_check::fetch::{self, Decks, Packs, Source};
 use mtg_cube_check::site::{self, SITE};
 use serde_json::Value;
 
-const NOT_UTF8: &str = "--group and --cube take a name in UTF-8";
+const NOT_AN_ID: &str = "--group and --cube take an id, a positive integer (from list_groups or list_cubes), never a name";
 const USAGE: &str = "usage: mtg-cube-check <command>";
 const HELP: &str =
     "  pack [FILE|-]      check the pack rules over one get_deck result (stdin without FILE)
   pack --deck ID     fetch deck ID from deckdumpster and check it
-  pack --group NAME  fetch and check every deck of a deck group
-  pack --cube NAME   fetch and check every pack of a deckdumpster cube
-  cube --group NAME | --cube NAME
+  pack --group ID    fetch and check every deck of the deck group whose id is ID
+  pack --cube ID     fetch and check every pack of the deckdumpster cube whose id is ID
+  cube --group ID | --cube ID
                      check a group's decks, or a cube's packs, as a cube: the pack rules per
                      deck, then cube-copies, cube-singleton and the cube-overlap report
-  copies --group NAME | --cube NAME
+  copies --group ID | --cube ID
                      run cube-copies alone over a group's decks or a cube's packs
-  allocate [--group NAME | --cube NAME] [--plan FILE] [--verbose] [--fill]
+  allocate [--group ID | --cube ID] [--plan FILE] [--verbose] [--fill]
                      plan owned, unassigned copies across saved and planned packs
-  mcp                serve MCP over stdio";
+  mcp                serve MCP over stdio
+A group or cube is given by its id, as list_groups or list_cubes gives it, never by its name.";
 
-/// `--group NAME` or `--cube NAME` as the packs they name.
-fn packs(flag: &OsStr, name: &OsStr) -> Option<Result<Packs, ExitCode>> {
+/// `--group ID` or `--cube ID` as the packs they identify.
+fn packs(flag: &OsStr, id: &OsStr) -> Option<Result<Packs, ExitCode>> {
     let make = match flag.to_str()? {
         "--group" => Packs::Group,
         "--cube" => Packs::Cube,
         _ => return None,
     };
     Some(
-        name.to_str()
-            .map(|n| make(n.to_string()))
-            .ok_or_else(|| report(2, NOT_UTF8)),
+        id.to_str()
+            .and_then(|id| id.parse::<i64>().ok())
+            .filter(|&id| id > 0)
+            .map(make)
+            .ok_or_else(|| report(2, NOT_AN_ID)),
     )
 }
 
@@ -55,7 +58,7 @@ fn main() -> ExitCode {
             }
         }
         [command, options @ ..] if command == "allocate" => allocate(options),
-        [command, flag, name] => match (packs(flag, name), command.to_str()) {
+        [command, flag, id] => match (packs(flag, id), command.to_str()) {
             (Some(Err(code)), _) => code,
             (Some(Ok(packs)), Some("pack")) => pack_fetched(Decks::Packs(packs)),
             (Some(Ok(packs)), Some(command)) => match Mode::from_name(command) {
@@ -121,7 +124,7 @@ fn allocate(options: &[OsString]) -> ExitCode {
             Some("--verbose") => verbose = true,
             Some("--fill") => fill = true,
             Some("--group" | "--cube") if group.is_none() => match options.next() {
-                Some(name) => match packs(option, name) {
+                Some(id) => match packs(option, id) {
                     Some(Ok(packs)) => group = Some(packs),
                     Some(Err(code)) => return code,
                     None => return usage(),

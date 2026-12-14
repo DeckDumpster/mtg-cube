@@ -62,9 +62,9 @@ fn allocate_without_a_group_or_plan_or_with_a_misread_option_prints_usage() {
         &["allocate", "--fill", "--verbose"],
         &["allocate", "--group"],
         &["allocate", "--plan"],
-        &["allocate", "--group", "g", "--group", "h"],
+        &["allocate", "--group", "3", "--group", "4"],
         &["allocate", "--plan", "p", "--plan", "q"],
-        &["allocate", "--group", "g", "--nope"],
+        &["allocate", "--group", "3", "--nope"],
     ] {
         let out = run(args, "");
         assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
@@ -88,5 +88,24 @@ fn allocate_names_a_plan_file_it_cannot_use() {
         assert_eq!(out.status.code(), Some(2), "{path}: {out:?}");
         let err = String::from_utf8_lossy(&out.stderr);
         assert!(err.contains(why), "{path}: {err}");
+    }
+}
+
+/// A group or cube is an id; a name, or anything else that is not a positive integer, is refused
+/// before the site is opened, so no case needs a sign-in.
+#[test]
+fn a_group_or_cube_that_is_not_an_id_is_refused() {
+    let why = "--group and --cube take an id, a positive integer (from list_groups or list_cubes), never a name\n";
+    for args in [
+        &["pack", "--group", "Saved Packs"][..],
+        &["pack", "--cube", "Test Cube"],
+        &["cube", "--cube", "7.5"],
+        &["copies", "--group", "0"],
+        &["allocate", "--cube", "-3"],
+        &["allocate", "--group", "Saved Packs", "--fill"],
+    ] {
+        let out = run(args, "");
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stderr), why, "{args:?}");
     }
 }

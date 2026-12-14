@@ -17,8 +17,8 @@ pub const GIX: &str = "27987965-9fc3-4629-8477-d48cab8b43d5";
 /// Thriving Moor, a land of deck 35.
 pub const MOOR: &str = "48760243-5614-46cd-b487-2ec09638921a";
 
-/// The group [`Shelf::group`] lists.
-pub const GROUP: &str = "Saved Packs";
+/// The id of the group [`Shelf::group`] lists.
+pub const GROUP: i64 = 41;
 /// The pool search of a mono-black saved deck, as recorded.
 pub const BLACK_POOL: &str = "is:unassigned status:owned -t:land id<=b";
 /// A plan pack's query, and what the checker runs for it.
@@ -95,13 +95,12 @@ impl Shelf {
 }
 
 impl Source for Shelf {
-    fn list_group(&self, group: &str) -> Result<Vec<i64>, String> {
+    fn list_group(&self, group: i64) -> Result<Vec<i64>, String> {
+        if group != GROUP {
+            return Err(format!("not found: deck group {group}"));
+        }
         let ids = self.group.iter().map(|d| d["deck"]["id"].as_i64().unwrap());
-        Ok(if group == GROUP {
-            ids.collect()
-        } else {
-            Vec::new()
-        })
+        Ok(ids.collect())
     }
 
     fn deck(&self, id: i64) -> Result<Value, String> {
