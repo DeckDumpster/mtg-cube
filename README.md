@@ -52,8 +52,9 @@ whatever the collection lacks, as TCGplayer Mass Entry text, Mass Entry links an
 Deck Builder text. The plugin's `mtg-set-cube` skill (`skills/mtg-set-cube/SKILL.md`) walks Claude
 Code through planning, reserving, filling a cart and recording the order.
 
-    bin/mtg-set-cube new SET [--name NAME] [--counts C,U,R,M]
+    bin/mtg-set-cube new SET [--name NAME] [--counts C,U,R,M] [--double-dfcs | --double-dfcs-under PRICE]
     bin/mtg-set-cube plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing]
+        [--double-dfcs | --double-dfcs-under PRICE]
     bin/mtg-set-cube cart tcgplayer|ck DIR
     bin/mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME… | @FILE] [--dry-run]
     bin/mtg-set-cube receive SET
@@ -69,6 +70,12 @@ prints its id, and `plan` uses cube ID's list as it stands, edits included; `--r
 regenerates the list from the rule. A copy the cube holds on order fills its line, `record`
 has the buy list's cube hold each copy as it is recorded, and the cube keeps it once `receive`
 marks it owned.
+
+`--double-dfcs` wants two copies where the rule wants one of every double-faced card (a face on each
+side: transform, modal double-faced, reversible), for players who sleeve a second copy the other
+way up; `--double-dfcs-under PRICE` does so only for those at or below that TCGplayer market price,
+and names the rest. `new` and `plan --rebuild` save the counts in the cube's list; any other `plan`
+uses them for that run only.
 
 TCGplayer's Mass Entry adds a whole list or none of it: one line it cannot match refuses every
 line. `crates/mtg-set-cube/tcgplayer/mass-entry.js` (or `bookmarklet`, which prints it as a
