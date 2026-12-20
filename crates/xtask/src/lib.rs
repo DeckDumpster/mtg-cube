@@ -104,24 +104,26 @@ fn plugin_version(plugin_json: &str, whose: &str) -> Result<String, String> {
     }
 }
 
-/// Refuses a change to the plugin that keeps the base's version: Claude Code updates an
+/// Refuses a change to the plugin that keeps a base's version: Claude Code updates an
 /// installed plugin only when the version changes. `changed` holds repository-relative paths.
 pub fn check_bump(
     plugin_json: &str,
-    base_plugin_json: &str,
+    base_plugin_jsons: &[&str],
     changed: &[String],
 ) -> Result<(), String> {
     if !changed.iter().any(|path| is_plugin_path(path)) {
         return Ok(());
     }
     let version = plugin_version(plugin_json, "this tree's")?;
-    if version != plugin_version(base_plugin_json, "the base's")? {
-        return Ok(());
+    for base in base_plugin_jsons {
+        if version == plugin_version(base, "the base's")? {
+            return Err(format!(
+                "the plugin changed but .claude-plugin/plugin.json is still at {version}; \
+                 bump the version (and Cargo.toml's) so installed plugins update"
+            ));
+        }
     }
-    Err(format!(
-        "the plugin changed but .claude-plugin/plugin.json is still at {version}; \
-         bump the version (and Cargo.toml's) so installed plugins update"
-    ))
+    Ok(())
 }
 
 #[cfg(test)]
@@ -285,7 +287,7 @@ mod tests {
 
     fn bump(version: &str, changed: &[&str]) -> Result<(), String> {
         let changed: Vec<String> = changed.iter().map(|p| p.to_string()).collect();
-        check_bump(&manifest(version), &manifest("1.0.0"), &changed)
+        check_bump(&manifest(version), &[&manifest("1.0.0")], &changed)
     }
 
     #[test]
@@ -315,5 +317,17 @@ mod tests {
     #[test]
     fn a_plugin_change_with_a_bumped_version_passes() {
         bump("1.1.0", &["skills/s/SKILL.md"]).unwrap();
+    }
+
+    #[test]
+    fn a_version_that_any_base_already_has_is_refused() {
+        // The fork is at 1.0.0 and the landing ref has since moved to 1.1.0.
+        let bases = [manifest("1.0.0"), manifest("1.1.0")];
+        let bases: Vec<&str> = bases.iter().map(String::as_str).collect();
+        let changed = ["skills/s/SKILL.md".to_string()];
+        for version in ["1.0.0", "1.1.0"] {
+            check_bump(&manifest(version), &bases, &changed).unwrap_err();
+        }
+        check_bump(&manifest("1.2.0"), &bases, &changed).unwrap();
     }
 }

@@ -41,16 +41,26 @@ fn pin_release(version: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks the working tree as its merge into `base` would be: the changes are those since the
+/// two forked, and the version must differ from the fork's and from `base`'s.
 fn check_version_bump(base: &str) -> Result<(), String> {
-    let changed = xtask::changed_paths(&output("git", &xtask::diff_args(base))?);
-    let base_plugin = output(
-        "git",
-        &["show", &format!("{base}:.claude-plugin/plugin.json")],
-    )?;
+    let fork = output("git", &["merge-base", base, "HEAD"])?;
+    let fork = fork.trim();
+    let changed = xtask::changed_paths(&output("git", &xtask::diff_args(fork))?);
+    let manifest_at = |rev: &str| {
+        output(
+            "git",
+            &["show", &format!("{rev}:.claude-plugin/plugin.json")],
+        )
+    };
     let plugin = fs::read_to_string(Path::new(ROOT).join(".claude-plugin/plugin.json"))
         .map_err(|e| format!("cannot read .claude-plugin/plugin.json: {e}"))?;
-    xtask::check_bump(&plugin, &base_plugin, &changed)
-        .inspect_err(|_| changed.iter().for_each(|path| eprintln!("{path}")))
+    xtask::check_bump(
+        &plugin,
+        &[&manifest_at(fork)?, &manifest_at(base)?],
+        &changed,
+    )
+    .inspect_err(|_| changed.iter().for_each(|path| eprintln!("{path}")))
 }
 
 fn main() -> ExitCode {

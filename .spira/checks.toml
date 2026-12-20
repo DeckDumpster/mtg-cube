@@ -4,3 +4,9 @@
 name = "fmt"
 run = "cargo fmt --check"
 budget_ms = 60000
+
+# The same check as the pull request's step in .github/workflows/gate.yml.
+[[check]]
+name = "version-bump"
+run = "cargo run -q -p xtask -- check-version-bump origin/main"
+budget_ms = 300000
