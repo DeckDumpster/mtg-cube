@@ -1,8 +1,9 @@
 //! mtg-set-cube — build a set cube (2× each common and uncommon, 1× each rare and mythic, no
 //! basics) out of the deckdumpster collection plus a buy list.
 //!
-//!     mtg-set-cube new SET [--name NAME] [--counts C,U,R,M]
-//!     mtg-set-cube plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing]
+//!     mtg-set-cube new SET [--name NAME] [--counts C,U,R,M] [DFCS]
+//!     mtg-set-cube plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing] [DFCS]
+//!     DFCS: --double-dfcs | --double-dfcs-under PRICE
 //!     mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME...]
 //!     mtg-set-cube receive SET
 //!     mtg-set-cube cart tcgplayer|ck DIR
@@ -34,6 +35,10 @@
 //! them, and gives back any reprint it holds that does not count. Rerun it any time: the cube
 //! keeps the copies it holds, and the buy list shrinks as copies arrive.
 //!
+//! `--double-dfcs` wants twice the rarity count of every double-faced card, and
+//! `--double-dfcs-under PRICE` only of those at or below that TCGplayer market price. `new` and
+//! `plan --rebuild` write the counts into the cube's list; any other `plan` uses them for that run.
+//!
 //! `record` adds the buy list's copies to the collection once the order is placed — status
 //! `ordered` by default, so the next `plan` counts them and does not buy them twice — and the
 //! cube the buy list names holds them at once. Recording one store's half of a split order:
@@ -50,7 +55,7 @@ use std::time::Duration;
 use mtg_cube_check::mcp_client::McpClient as Mcp;
 use mtg_cube_check::site::{self, SITE};
 use mtg_set_cube::finish::{self, Finish, Printing, Scope, Want};
-use mtg_set_cube::{self as set_cube, Counts, Line, MAX_URL};
+use mtg_set_cube::{self as set_cube, Counts, Doubling, Line, MAX_URL};
 use serde_json::{Value, json};
 
 /// A session with deckdumpster. A whole-collection search page or a few hundred deck lines can
@@ -109,17 +114,88 @@ fn parse_id(v: Option<&String>, flag: &str) -> Result<i64, String> {
         .map_err(|_| format!("{flag} needs a cube id, not {v:?}"))
 }
 
-/// `new SET [--name NAME] [--counts C,U,R,M]`: create a set cube with its list built from the
+/// Which double-faced cards to keep two of: every one, or those priced at or below `cap`.
+#[derive(Clone, Copy)]
+struct Dfcs {
+    cap: Option<f64>,
+}
+
+impl Dfcs {
+    /// The option `flag` asks for, taking its price from `rest`; a cap, once given, stays.
+    fn parse<'a>(
+        flag: &str,
+        rest: &mut impl Iterator<Item = &'a String>,
+        given: Option<Dfcs>,
+    ) -> Result<Dfcs, String> {
+        if flag == "--double-dfcs" {
+            return Ok(given.unwrap_or(Dfcs { cap: None }));
+        }
+        let v = rest.next().ok_or(format!("{flag} needs a price"))?;
+        v.parse()
+            .ok()
+            .filter(|p: &f64| p.is_finite() && *p >= 0.0)
+            .map(|p| Dfcs { cap: Some(p) })
+            .ok_or(format!("{flag} needs a price in dollars, not {v:?}"))
+    }
+
+    fn flag(self) -> String {
+        match self.cap {
+            Some(cap) => format!("--double-dfcs-under {cap}"),
+            None => "--double-dfcs".into(),
+        }
+    }
+
+    /// Name the double-faced cards the cap kept at their rarity count.
+    fn report(self, done: &Doubling) {
+        let Some(cap) = self.cap else { return };
+        if !done.over.is_empty() {
+            let names: Vec<String> = done
+                .over
+                .iter()
+                .map(|(n, p)| format!("{n} ({})", money(*p)))
+                .collect();
+            eprintln!(
+                "double-faced cards over {} keep their rarity count: {}",
+                money(cap),
+                names.join(", ")
+            );
+        }
+        if !done.unpriced.is_empty() {
+            eprintln!(
+                "double-faced cards with no TCGplayer price keep their rarity count: {}",
+                done.unpriced.join(", ")
+            );
+        }
+    }
+}
+
+/// Write the doubled counts into a list just built from the rule.
+fn save_dfcs(m: &mut Mcp, id: i64, set: &str, counts: &Counts, dfcs: Dfcs) -> Result<(), String> {
+    let mut lines = set_cube::lines(m, id, Some(set))?;
+    let done = set_cube::double_dfcs(&mut lines, counts, dfcs.cap);
+    set_cube::save_counts(m, id, &done.differ)?;
+    eprintln!(
+        "cube {id}: saved new counts on {} double-faced lines",
+        done.differ.len()
+    );
+    Ok(())
+}
+
+/// `new SET [--name NAME] [--counts C,U,R,M] [DFCS]`: create a set cube with its list built from the
 /// rule, and print its id. The name is only a label: every other subcommand takes the id.
 fn new(args: &[String]) -> Result<(), String> {
     let mut set = None;
     let mut name = None;
     let mut counts = DEFAULT_COUNTS;
+    let mut dfcs = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--name" => name = Some(it.next().ok_or("--name needs a name")?.clone()),
             "--counts" => counts = parse_counts(it.next())?,
+            f @ ("--double-dfcs" | "--double-dfcs-under") => {
+                dfcs = Some(Dfcs::parse(f, &mut it, dfcs)?)
+            }
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             s => set = Some(s.to_lowercase()),
         }
@@ -133,7 +209,15 @@ fn new(args: &[String]) -> Result<(), String> {
         counts.common, counts.uncommon, counts.rare, counts.mythic
     );
     let id = set_cube::create(&mut m, &name, &description, &set, &counts)?;
-    println!("created cube {id} {name:?}; run `plan {set} --cube {id}`");
+    if let Some(d) = dfcs {
+        save_dfcs(&mut m, id, &set, &counts, d)?;
+        // The cards the cap left out are named by the plan.
+    }
+    let flag = dfcs
+        .filter(|d| d.cap.is_some())
+        .map(|d| format!(" {}", d.flag()))
+        .unwrap_or_default();
+    println!("created cube {id} {name:?}; run `plan {set} --cube {id}{flag}`");
     Ok(())
 }
 
@@ -145,6 +229,7 @@ fn plan(args: &[String]) -> Result<(), String> {
     let mut rebuild = false;
     let mut do_reserve = false;
     let mut any_printing = false;
+    let mut dfcs = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -154,6 +239,9 @@ fn plan(args: &[String]) -> Result<(), String> {
             "--rebuild" => rebuild = true,
             "--reserve" => do_reserve = true,
             "--any-printing" => any_printing = true,
+            f @ ("--double-dfcs" | "--double-dfcs-under") => {
+                dfcs = Some(Dfcs::parse(f, &mut it, dfcs)?)
+            }
             s if s.starts_with("--") => return Err(format!("unknown flag {s}")),
             s => set = Some(s.to_lowercase()),
         }
@@ -167,12 +255,15 @@ fn plan(args: &[String]) -> Result<(), String> {
     let mut m = open()?;
     let kept = set_cube::source_rule(&mut m, id)?;
     if rebuild {
-        let counts = counts.unwrap_or(DEFAULT_COUNTS);
+        let counts = counts.clone().unwrap_or(DEFAULT_COUNTS);
         set_cube::build_list(&mut m, id, &set, &counts)?;
         eprintln!(
             "cube {id}: rebuilt its list from the {} rule",
             set.to_uppercase()
         );
+        if let Some(d) = dfcs {
+            save_dfcs(&mut m, id, &set, &counts, d)?;
+        }
     } else if let Some(c) = &counts
         && kept != set_cube::rule(&set, c)
     {
@@ -183,11 +274,52 @@ fn plan(args: &[String]) -> Result<(), String> {
     }
     let cube = format!("cube {id}");
     let only = (!any_printing).then_some(set.as_str());
-    let mut lines = set_cube::lines(&mut m, id, only)?;
+    // The rarity counts the doubling starts from: those the list was built from.
+    let rarity_counts = if rebuild {
+        counts.clone()
+    } else {
+        Counts::from_rule(&kept).or_else(|| counts.clone())
+    }
+    .unwrap_or(DEFAULT_COUNTS);
+    // The cube's lines as this plan wants them, which may be more than the saved list says.
+    let read = |m: &mut Mcp| -> Result<(Vec<Line>, Doubling), String> {
+        let mut lines = set_cube::lines(m, id, only)?;
+        let done = dfcs
+            .map(|d| set_cube::double_dfcs(&mut lines, &rarity_counts, d.cap))
+            .unwrap_or_default();
+        Ok((lines, done))
+    };
+    let (mut lines, done) = read(&mut m)?;
+    if let Some(d) = dfcs {
+        d.report(&done);
+        if !done.differ.is_empty() {
+            let names: Vec<String> = done
+                .differ
+                .iter()
+                .map(|c| format!("{} (saved {}, planned {})", c.name, c.saved, c.wanted))
+                .collect();
+            let with_counts = if rarity_counts == DEFAULT_COUNTS {
+                String::new()
+            } else {
+                let c = &rarity_counts;
+                format!(
+                    " --counts {},{},{},{}",
+                    c.common, c.uncommon, c.rare, c.mythic
+                )
+            };
+            eprintln!(
+                "{cube}'s saved list differs on {} double-faced lines: {}. These counts are for \
+                 this plan only; `--rebuild {}{with_counts}` saves them.",
+                names.len(),
+                names.join(", "),
+                d.flag()
+            );
+        }
+    }
 
     if do_reserve {
         let (back, n) = set_cube::reserve(&mut m, id, &lines)?;
-        lines = set_cube::lines(&mut m, id, only)?;
+        lines = read(&mut m)?.0;
         let held: usize = lines.iter().map(|l| l.held.len()).sum();
         eprintln!(
             "{cube} gave back {back} copies of other printings, took {n} copies and now holds \
@@ -802,8 +934,8 @@ fn main() {
         Some((c, rest)) if c == "cart" => cart(rest),
         Some((c, rest)) if c == "record" => record(rest),
         Some((c, rest)) if c == "receive" => receive(rest),
-        _ => Err("usage: mtg-set-cube new SET [--name NAME] [--counts C,U,R,M]\n       \
-                  mtg-set-cube plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing]\n       \
+        _ => Err("usage: mtg-set-cube new SET [--name NAME] [--counts C,U,R,M] [--double-dfcs | --double-dfcs-under PRICE]\n       \
+                  mtg-set-cube plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild] [--reserve] [--any-printing] [--double-dfcs | --double-dfcs-under PRICE]\n       \
                   mtg-set-cube finish SET [--out DIR] [--variants] [--finish nonfoil|foil|etched|any|each ...] [--no-basics]\n       \
                   mtg-set-cube record DIR/buylist.json [--status ordered|owned] [--only NAME... | @FILE] [--dry-run]\n       \
                   mtg-set-cube receive SET\n       \

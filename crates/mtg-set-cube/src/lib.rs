@@ -39,10 +39,96 @@ impl Counts {
             _ => 0,
         }
     }
+    /// The counts a cube's source rule was built from; none for a hand-made list.
+    pub fn from_rule(rule: &Value) -> Option<Counts> {
+        let of = |r: &str| rule["qty"][r].as_u64().and_then(|n| u32::try_from(n).ok());
+        Some(Counts {
+            common: of("common")?,
+            uncommon: of("uncommon")?,
+            rare: of("rare")?,
+            mythic: of("mythic")?,
+        })
+    }
     fn to_json(&self) -> Value {
         json!({"common": self.common, "uncommon": self.uncommon, "rare": self.rare,
                "mythic": self.mythic})
     }
+}
+
+/// Whether a card of this Scryfall layout has a face on each side. Split, aftermath, flip and
+/// adventure cards have both on one side.
+pub fn double_faced(layout: &str) -> bool {
+    matches!(
+        layout,
+        "transform" | "modal_dfc" | "reversible_card" | "double_faced_token"
+    )
+}
+
+/// What `double_dfcs` did beyond setting each line's `need`.
+#[derive(Debug, Default, PartialEq)]
+pub struct Doubling {
+    /// The double-faced lines whose `need` now differs from the saved list.
+    pub differ: Vec<Change>,
+    /// Priced above the cap, so kept at the rarity count.
+    pub over: Vec<(String, f64)>,
+    /// No market price to hold against the cap, so kept at the rarity count.
+    pub unpriced: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    pub oracle_id: String,
+    pub printing_id: String,
+    pub name: String,
+    pub saved: u32,
+    pub wanted: u32,
+}
+
+/// Want each double-faced line at twice its rarity count: with a cap, only those whose TCGplayer
+/// market price is at or below it, the rest at the rarity count. Lines of a rarity counted 0 are
+/// left as they are.
+pub fn double_dfcs(lines: &mut [Line], counts: &Counts, cap: Option<f64>) -> Doubling {
+    let mut done = Doubling::default();
+    for l in lines {
+        let count = counts.of(&l.rarity);
+        if count == 0 || !double_faced(&l.layout) {
+            continue;
+        }
+        let wanted = match (cap, l.tcg_price) {
+            (Some(cap), Some(price)) if price > cap => {
+                done.over.push((l.name.clone(), price));
+                count
+            }
+            (Some(_), None) => {
+                done.unpriced.push(l.name.clone());
+                count
+            }
+            _ => count * 2,
+        };
+        if wanted != l.need {
+            done.differ.push(Change {
+                oracle_id: l.oracle_id.clone(),
+                printing_id: l.printing_id.clone(),
+                name: l.name.clone(),
+                saved: l.need,
+                wanted,
+            });
+            l.need = wanted;
+        }
+    }
+    done
+}
+
+/// Write the changed counts into cube `id`'s list, each line keeping its preferred printing.
+pub fn save_counts(m: &mut Mcp, id: i64, changes: &[Change]) -> Result<(), String> {
+    for c in changes {
+        m.call(
+            "set_cube_line",
+            json!({"id": id, "oracle_id": c.oracle_id, "qty": c.wanted,
+                   "printing_id": c.printing_id}),
+        )?;
+    }
+    Ok(())
 }
 
 /// One copy, as a cube line lists it.
@@ -526,6 +612,59 @@ mod tests {
             1,
             "a copy something else holds is never counted"
         );
+    }
+
+    #[test]
+    fn double_faced_lines_are_wanted_twice_their_rarity_count_up_to_the_price_cap() {
+        let card = |name: &str, layout: &str, rarity: &str, need: u32, price: Option<f64>| {
+            let mut l = line(name, layout, need);
+            l.rarity = rarity.into();
+            l.tcg_price = price;
+            l
+        };
+        let counts = Counts::from_rule(&rule(
+            "isd",
+            &Counts {
+                common: 2,
+                uncommon: 2,
+                rare: 1,
+                mythic: 1,
+            },
+        ))
+        .unwrap();
+        let fresh = || {
+            vec![
+                card("common", "transform", "common", 2, Some(0.1)),
+                card("doubled", "modal_dfc", "uncommon", 4, Some(5.0)),
+                card("dear", "transform", "mythic", 2, Some(20.0)),
+                card("unpriced", "transform", "rare", 1, None),
+                card("split", "split", "rare", 1, Some(0.1)),
+                card("adventure", "adventure", "common", 2, Some(0.1)),
+                card("special", "transform", "special", 3, Some(0.1)),
+            ]
+        };
+        let needs = |ls: &[Line]| ls.iter().map(|l| l.need).collect::<Vec<_>>();
+
+        let mut all = fresh();
+        let done = double_dfcs(&mut all, &counts, None);
+        assert_eq!(needs(&all), [4, 4, 2, 2, 1, 2, 3]);
+        assert!(done.over.is_empty() && done.unpriced.is_empty());
+        let changed: Vec<_> = done
+            .differ
+            .iter()
+            .map(|c| (c.name.as_str(), c.saved, c.wanted))
+            .collect();
+        assert_eq!(
+            changed,
+            [("common", 2, 4), ("unpriced", 1, 2)],
+            "a line already doubled is not doubled again"
+        );
+
+        let mut capped = fresh();
+        let done = double_dfcs(&mut capped, &counts, Some(5.0));
+        assert_eq!(needs(&capped), [4, 4, 1, 1, 1, 2, 3]);
+        assert_eq!(done.over, [("dear".to_string(), 20.0)]);
+        assert_eq!(done.unpriced, ["unpriced"]);
     }
 
     #[test]
