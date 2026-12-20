@@ -27,10 +27,11 @@ call (`collection_summary` is the cheapest) and run it again.
 
 | Subcommand | Does |
 |---|---|
-| `new SET [--name NAME] [--counts C,U,R,M]` | creates a set cube with its list built from the rule and prints its id. A list claims no copies: this moves none |
+| `new SET [--name NAME] [--counts C,U,R,M] [--double-dfcs \| --double-dfcs-under PRICE]` | creates a set cube with its list built from the rule and prints its id. A list claims no copies: this moves none |
 | `plan SET --cube ID [--out DIR] [--counts C,U,R,M] [--rebuild]` | reads cube ID's breakdown and writes the lists to DIR (default `cubes/SET`). It moves no copy. `--rebuild` regenerates the cube's list from the rule |
 | `plan SET --cube ID --reserve` | the same, and has the cube take every copy it is short of (free, or on order and held by nothing) and give back any reprint it holds |
 | `plan SET --cube ID --any-printing` | lets a reprint from any set fill a line |
+| `plan SET --cube ID --double-dfcs` / `--double-dfcs-under PRICE` | wants two of the rarity count of double-faced cards, for this plan only; with `--rebuild`, saves it in the list (see below) |
 | `cart tcgplayer DIR` / `cart ck DIR` | opens the Mass Entry links, or copies the Card Kingdom list and opens its Deck Builder |
 | `bookmarklet` | prints the batching script as a bookmarklet, for a browser you are not driving |
 | `record DIR/buylist.json [--only NAME… \| @FILE] [--dry-run]` | adds the bought copies to the collection as ordered, and the cube the buy list names holds them at once |
@@ -47,6 +48,27 @@ Never pick one by its name.
 When the cube's list was built from other counts than the ones `plan` is given, `plan` says so
 and uses the list as it stands. The list may have been edited on purpose: run `--rebuild` only
 when the user asks for the list to follow the rule again.
+
+## A second copy of double-faced cards
+
+Some players keep two copies of each double-faced card and sleeve them facing opposite ways, to
+spread the wear. A card is double-faced when it has a face on each side (layouts `transform`,
+`modal_dfc`, `reversible_card`); split, aftermath, flip and adventure cards are not.
+
+**Ask once.** When the set has double-faced cards and the request did not say, ask the user
+whether they want the second copies, and whether only up to a price, since some are dear. Keep
+the answer for the rest of the conversation.
+
+- `--double-dfcs` wants twice the rarity count of every double-faced card. A line already at that
+  is not doubled again. `--double-dfcs-under PRICE` does so only where the TCGplayer market price
+  is at or below PRICE; the others stay at the rarity count, and `plan` names them (and any with
+  no price) so the user can choose.
+- `new` and `plan --rebuild` with either option save the counts in the cube's list, so
+  deckdumpster's held, short and to-buy figures agree with the plan.
+- Without `--rebuild` the option changes only that run: `plan` names the lines on which the saved
+  list differs. Pass the same option on every later `plan`, or save the counts first. `--rebuild`
+  replaces the whole list, hand edits included, so run it only when the user agrees. Save before
+  `--reserve`: otherwise deckdumpster lists the extra copies the cube takes as not on its list.
 
 ## What counts
 
