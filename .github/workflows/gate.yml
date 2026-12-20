@@ -1,5 +1,6 @@
 # Runs the same commands as the gate tier in .spira/testenv.toml; the two are kept in step.
 # The version-bump step is pull-request only: the testenv gate has no base ref to compare with.
+# `work checks` runs it too (.spira/checks.toml); this step also covers what never ran that.
 name: Gate
 
 on:

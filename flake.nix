@@ -12,6 +12,7 @@
       devShells.${system}.default = pkgs.mkShell {
         packages = [
           (pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml)
+          pkgs.git
         ];
       };
     };
