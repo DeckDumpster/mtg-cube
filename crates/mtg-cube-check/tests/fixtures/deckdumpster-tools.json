@@ -1,5 +1,5 @@
 {
-  "source": "deckdumpster mtg_collector/mcp_server.py TOOLS: the list at 2d2f6ce1 plus update_deck as filed in #685; compared with origin/main 8a4d0fe9, where #685 has landed (48df5d53); the cube tools as of origin/main 437b39d",
+  "source": "deckdumpster mtg_collector/mcp_server.py TOOLS: the list at 2d2f6ce1 plus update_deck as filed in #685; compared with origin/main 8a4d0fe9, where #685 has landed (48df5d53); the cube tools as of origin/main 437b39d; the order tools as of origin/main 8af1b3c90",
   "tools": {
     "search_cards": ["q", "cursor", "limit"],
     "get_card": ["printing_id", "set", "collector_number"],
@@ -30,6 +30,10 @@
     "set_cube_line": ["id", "oracle_id", "qty", "printing_id"],
     "build_cube_list": ["id", "set_code", "no_basics", "qty"],
     "hold_cube_copies": ["id", "copy_ids"],
-    "release_cube_copies": ["id", "copy_ids"]
+    "release_cube_copies": ["id", "copy_ids"],
+    "list_orders": ["source", "order_numbers", "pending", "since"],
+    "get_order": ["id"],
+    "import_order": ["text", "preview_id", "cube_id", "orders", "format", "corrections", "skip_orders", "status", "commit", "deck_id", "binder_id", "box_id", "deck_zone"],
+    "update_order": ["id", "order_number", "source", "seller_name", "order_date", "subtotal", "shipping", "tax", "total", "shipping_status", "estimated_delivery", "notes", "tracking_number", "tracking_url"]
   }
 }

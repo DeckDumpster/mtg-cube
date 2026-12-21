@@ -4,10 +4,14 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-const SKILLS: [(&str, &str); 3] = [
+const SKILLS: [(&str, &str); 4] = [
     (
         "mtg-jumpstart-cube",
         include_str!("../../../skills/mtg-jumpstart-cube/SKILL.md"),
+    ),
+    (
+        "mtg-order-sync",
+        include_str!("../../../skills/mtg-order-sync/SKILL.md"),
     ),
     (
         "mtg-set-cube",
@@ -24,7 +28,7 @@ const SECTION: &str = "\n## The deckdumpster tools\n";
 
 /// What a tool's name starts with: a backticked token of this form anywhere in the skill is
 /// read as a deckdumpster tool.
-const VERBS: [&str; 15] = [
+const VERBS: [&str; 17] = [
     "add",
     "build",
     "hold",
@@ -40,6 +44,8 @@ const VERBS: [&str; 15] = [
     "query",
     "collection",
     "validate",
+    "import",
+    "receive",
 ];
 
 /// Each tool's input properties.

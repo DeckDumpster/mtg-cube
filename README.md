@@ -107,6 +107,13 @@ for a whole list. A name the set prints more than once goes with its collector n
 `1 Plains [MKM] 272`, which Mass Entry reads as the card number. `record` adds each copy in the
 finish its row names.
 
+## Syncing orders
+
+The `mtg-order-sync` skill (`skills/mtg-order-sync/SKILL.md`) walks Claude Code through the
+TCGplayer and Card Kingdom order history while you are signed in: it dry-runs each page through
+deckdumpster's `import_order`, reports the new, changed and canceled orders, commits them on your
+yes, and refreshes the shipping status of every pending order. It has no command of its own.
+
 ## Releasing
 
 1. Tag `v<version>` and push the tag; `release.yml` builds `mtg-cube-check` and `mtg-set-cube`
