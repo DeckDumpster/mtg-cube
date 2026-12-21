@@ -52,7 +52,7 @@ order that comes back with no `order_number` is not to be committed (`skip_order
 
 Across all the pages, before anything is committed:
 
-- **New** orders (`import_state` `new`): seller, number, date, cards and total.
+- **New** orders (they come back `new`): seller, number, date, cards and total.
 - **Changed** orders (`changed`), with their `differences`. A commit writes only the shipping
   fields and the copies the stored order lacks. A difference in price or total, or a card
   deckdumpster has and the page does not, is left as it is: say so.
@@ -100,8 +100,7 @@ from another source) instead of guessing their status.
 - `list_orders` (`source`, `order_numbers`, `pending`, `since`): orders with their shipping
   fields, `seller_url`, and counts of cards and of cards still on order.
 - `get_order` (`id`): one order and its copies, to show what a cancellation would remove.
-- `import_order` (`text`, `orders`, `format`, `preview_id`, `commit`, `corrections`,
-  `skip_orders`, `status`): dry-run a page, then commit the dry run.
-- `update_order` (`id`, `shipping_status`, `tracking_number`, `tracking_url`,
-  `estimated_delivery`): write one order's shipping.
+- `import_order` (`text`, `orders`, `preview_id`, `commit`, `corrections`, `skip_orders`): dry-run a page, then commit the dry run.
+- `update_order` (`id`, `shipping_status`, `tracking_number`, `tracking_url`, `estimated_delivery`):
+  write one order's shipping.
 - `search_cards` (`q`, `limit`, `cursor`): find the printing for a correction.
